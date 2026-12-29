@@ -41,6 +41,15 @@ public sealed class LaunchOptions
     /// 每个实例拥有一棵独立的配置子树。留空 = 完全不碰注册表。
     /// </summary>
     public string RegFilter { get; set; } = "";
+
+    /// <summary>顺序启动：等上一个实例的窗口就绪后再启动下一个（多开器界面/命令行共用）</summary>
+    public bool SequentialLaunch { get; set; }
+
+    /// <summary>非顺序启动时，相邻实例之间的间隔（毫秒）</summary>
+    public int LaunchGapMs { get; set; } = 600;
+
+    /// <summary>账号独立环境（null 或 Enabled=false 表示不启用）</summary>
+    public AccountEnvSettings? AccountEnv { get; set; }
 }
 
 /// <summary>
@@ -73,7 +82,7 @@ public static class Launcher
         }
     }
 
-    public static Instance Launch(LaunchOptions opt, uint groupId)
+    public static Instance Launch(LaunchOptions opt, uint groupId, int slot = 0)
     {
         if (string.IsNullOrWhiteSpace(opt.ExePath))
             throw new ArgumentException("未指定可执行文件");
@@ -82,6 +91,20 @@ public static class Launcher
 
         string workDir = opt.WorkingDirectory ?? Path.GetDirectoryName(opt.ExePath) ?? ".";
         string? hookLog = null;
+
+        // 账号独立环境：每个槽位一套目录；目录建不出来/种子复制异常直接失败，不回退到公共目录
+        PreparedAccountEnv? acct = null;
+        if (opt.AccountEnv is { Enabled: true } acctCfg)
+        {
+            try
+            {
+                acct = AccountEnvironment.Prepare(acctCfg, slot > 0 ? slot : 1, groupId);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"账号环境准备失败（槽位 {slot:00}）：{ex.Message}", ex);
+            }
+        }
 
         if (opt.WriteHookLog)
         {
@@ -107,7 +130,7 @@ public static class Launcher
             {
                 // 32 位：交给 32 位辅助进程（它会以调试方式创建目标、在 32 位初始断点处注入）
                 // 环境变量由 psi.Environment 传给辅助进程，这里不需要自己拼环境块
-                pi = LaunchViaHelper32(opt, groupId, payload, hookLog);
+                pi = LaunchViaHelper32(opt, groupId, payload, hookLog, acct);
 
                 // 辅助进程已经把它创建好了，这里只能补登记（子进程仍可靠父 PID 追踪）
                 job = JobObject.TryCreate();
@@ -115,7 +138,7 @@ public static class Launcher
             }
             else
             {
-                envBlock = BuildEnvironment(groupId, hookLog, opt.HideProcessNames, opt);
+                envBlock = BuildEnvironment(groupId, hookLog, opt.HideProcessNames, opt, acct);
                 if (!Win32.CreateProcessW(
                         opt.ExePath, cmdline, IntPtr.Zero, IntPtr.Zero, false,
                         Win32.CREATE_SUSPENDED | Win32.CREATE_UNICODE_ENVIRONMENT,
@@ -154,6 +177,7 @@ public static class Launcher
             ExeName = Path.GetFileName(opt.ExePath),
             StartTime = DateTime.Now,
             HookLogPath = hookLog,
+            AccountDir = acct?.SlotDir,
             ProcessHandle = pi.hProcess,
             Job = job,
             JobAssigned = job is not null
@@ -172,7 +196,7 @@ public static class Launcher
     /// 具体原因见 native\V5Inject32\V5Inject32.c 顶部注释。
     /// </summary>
     private static Win32.PROCESS_INFORMATION LaunchViaHelper32(
-        LaunchOptions opt, uint groupId, string payload, string? hookLogPath)
+        LaunchOptions opt, uint groupId, string payload, string? hookLogPath, PreparedAccountEnv? acct)
     {
         string helper = Path.Combine(PayloadDirectory, "V5Inject32.exe");
         if (!File.Exists(helper))
@@ -214,15 +238,15 @@ public static class Launcher
             {
                 psi.ArgumentList.Add("--strong-sfx"); psi.ArgumentList.Add(opt.StrongSuffixes.Trim());
             }
-            // 辅助进程会把自身环境传给目标，这里先把 TEMP 换成实例私有目录
-            var envMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            ApplyExtraEnvironment(envMap, groupId, opt);
-            foreach (var kv in envMap)
-            {
-                if (kv.Key is "TEMP" or "TMP" or "V5Strong" or "V5StrongSuffixes"
-                         or "V5GlobalHide" or "V5RegFilter")
-                    psi.Environment[kv.Key] = kv.Value;
-            }
+        }
+        // 辅助进程会把自身环境传给目标：把需要覆盖的变量（TEMP / 账号环境 / 各 V5 开关）交给它
+        var envMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ApplyExtraEnvironment(envMap, groupId, opt, acct);
+        foreach (var kv in envMap)
+        {
+            bool passThrough = kv.Key.StartsWith("V5", StringComparison.OrdinalIgnoreCase)
+                            || kv.Key is "TEMP" or "TMP" or "APPDATA" or "LOCALAPPDATA" or "USERPROFILE";
+            if (passThrough) psi.Environment[kv.Key] = kv.Value;
         }
         psi.ArgumentList.Add("--dll"); psi.ArgumentList.Add(payload);
 
@@ -273,7 +297,7 @@ public static class Launcher
     /// 目录按组号命名且组号唯一，所以每次启动前可以放心清空，不会误删别人的。
     /// </summary>
     private static void ApplyExtraEnvironment(IDictionary<string, string> map, uint groupId,
-                                               LaunchOptions opt)
+                                               LaunchOptions opt, PreparedAccountEnv? acct)
     {
         /* 加强模式 */
         if (!opt.StrongMode)
@@ -317,6 +341,13 @@ public static class Launcher
         {
             // 目录建不出来就退回共享 TEMP，加强模式的文件锁部分仍然有效
         }
+
+        /* 账号独立环境：APPDATA/LOCALAPPDATA/TEMP/USERPROFILE + 注入模块的目录重定向配置。
+           放在最后合并，所以开启「独立 TEMP」时它会盖过上面加强模式的实例临时目录。 */
+        if (acct is not null)
+        {
+            foreach (var kv in acct.Vars) map[kv.Key] = kv.Value;
+        }
     }
 
     /// <summary>
@@ -324,7 +355,7 @@ public static class Launcher
     /// （原始 V5.exe 是 "%s=%s" 往 GetEnvironmentStringsW 的结果后面追加，作用相同）
     /// </summary>
     private static IntPtr BuildEnvironment(uint groupId, string? hookLogPath, string? hideNames,
-                                           LaunchOptions opt)
+                                           LaunchOptions opt, PreparedAccountEnv? acct)
     {
         var map = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
@@ -343,7 +374,7 @@ public static class Launcher
         else
             map.Remove("V5HideNames");
 
-        ApplyExtraEnvironment(map, groupId, opt);
+        ApplyExtraEnvironment(map, groupId, opt, acct);
 
         var sb = new StringBuilder();
         foreach (var kv in map)

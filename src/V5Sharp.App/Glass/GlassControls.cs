@@ -440,6 +440,9 @@ public sealed class InstanceList : Control
 
     public event EventHandler<Instance>? RowActivated;
 
+    /// <summary>右键点击某一行（用于打开该实例的日志目录等次要操作）</summary>
+    public event EventHandler<Instance>? RowContextActivated;
+
     public InstanceList()
     {
         SetStyle(ControlStyles.SupportsTransparentBackColor |
@@ -483,6 +486,16 @@ public sealed class InstanceList : Control
         int idx = RowAt(e.Y);
         if (idx >= 0 && idx < _items.Count) RowActivated?.Invoke(this, _items[idx]);
         base.OnMouseDoubleClick(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Right)
+        {
+            int idx = RowAt(e.Y);
+            if (idx >= 0 && idx < _items.Count) RowContextActivated?.Invoke(this, _items[idx]);
+        }
+        base.OnMouseUp(e);
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)

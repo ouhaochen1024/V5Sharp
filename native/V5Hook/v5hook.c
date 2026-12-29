@@ -455,6 +455,105 @@ static BOOL V5StrongExplicit(const WCHAR* dos)
     return FALSE;
 }
 
+/* ==================== 账号独立环境：用户目录重定向 ====================
+ *
+ * 每个多开实例可以拥有一套独立账号目录（account-01、account-02……）。
+ * 只改环境变量（APPDATA/LOCALAPPDATA）对很多程序无效：它们通过系统 API
+ * （SHGetKnownFolderPath / 注册表 User Shell Folders）拿真实的
+ *   C:\Users\<用户>\AppData\Roaming | Local | LocalLow、Documents、整个用户目录
+ * 再拼路径打开文件。这里在 ntdll 的路径入口做文件名改写，把这些前缀
+ * 替换成账号目录下的同名子目录，这样不管程序怎么拿到路径，读写都会落进
+ * 自己的账号目录，实例之间互不串数据。
+ *
+ * 作用范围：
+ *   1) 只处理绝对路径（\??\C:\... 或 C:\...），相对路径 / 设备路径 / 系统路径不碰；
+ *   2) 只匹配环境变量 V5AcctReal* 给出的真实用户目录前缀，且要求前缀后面是 \ 或结尾；
+ *   3) 更具体的前缀优先（Roaming/Local/LocalLow/Documents 先于整个用户目录）；
+ *   4) 目标路径不在 V5AcctRoot 下则不改写（防递归）。
+ * 配置由宿主通过环境变量下发：V5Acct=1、V5AcctRoot、V5AcctMask（位掩码）以及各真实前缀。
+ */
+#define V5_ACCT_MAX_MAP 5
+static volatile LONG g_acct = 0;
+static WCHAR  g_acctRoot[400];
+static WCHAR  g_acctSrc[V5_ACCT_MAX_MAP][MAX_PATH];
+static WCHAR  g_acctDst[V5_ACCT_MAX_MAP][24];
+static int    g_acctSrcLen[V5_ACCT_MAX_MAP];
+static int    g_acctMapCount = 0;
+
+static int V5AcctAddMap(const WCHAR* srcEnvName, const WCHAR* dstName)
+{
+    WCHAR tmp[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(srcEnvName, tmp, MAX_PATH);
+    int len, i;
+
+    if (n == 0 || n >= MAX_PATH) return 0;
+    len = (int)lstrlenW(tmp);
+    while (len > 3 && (tmp[len - 1] == L'\\' || tmp[len - 1] == L'/')) tmp[--len] = 0;
+    if (len < 4 || g_acctMapCount >= V5_ACCT_MAX_MAP) return 0;
+
+    /* 用 volatile 指针逐字符拷贝：普通循环会被优化成 CRT 的 memcpy，而本模块不链接 CRT */
+    {
+        volatile WCHAR* d = g_acctSrc[g_acctMapCount];
+        for (i = 0; i <= len; i++) d[i] = tmp[i];
+    }
+    lstrcpynW(g_acctDst[g_acctMapCount], dstName, 24);
+    g_acctSrcLen[g_acctMapCount] = len;
+    g_acctMapCount++;
+    return 1;
+}
+
+/* 路径命中真实用户目录前缀时，改写到账号目录；返回 TRUE 时 outOA 指向改写后的对象名 */
+static BOOL V5AcctRewrite(const V5_OA* oa, WCHAR* buf, SIZE_T cch, V5_OA* outOA, V5_US* outUS)
+{
+    WCHAR dos[MAX_PATH];
+    int dosLen, i;
+
+    if (!g_acct || !oa || !oa->ObjectName || oa->ObjectName->Length == 0) return FALSE;
+    if (!V5NtPathToDos(oa->ObjectName, dos, MAX_PATH)) return FALSE;
+    dosLen = (int)lstrlenW(dos);
+
+    for (i = 0; i < g_acctMapCount; i++)
+    {
+        int n = g_acctSrcLen[i];
+        const WCHAR* rest;
+        WCHAR* p;
+        int rootLen, dstLen, restLen, total;
+
+        if (dosLen < n) continue;
+        if (CompareStringOrdinal(dos, n, g_acctSrc[i], n, TRUE) != CSTR_EQUAL) continue;
+        /* 边界校验：前缀后面必须是 \ 或结尾，避免 C:\Users\osc 误配 C:\Users\oscar */
+        if (dosLen > n && dos[n] != L'\\' && dos[n] != L'/') continue;
+
+        rest = dos + n;                     /* 以 '\' 开头或空串 */
+        restLen = dosLen - n;
+        rootLen = (int)lstrlenW(g_acctRoot);
+        dstLen = (int)lstrlenW(g_acctDst[i]);
+        total = 4 + rootLen + 1 + dstLen + restLen;   /* "\??\" + root + "\" + dst + rest */
+        if (total >= (int)cch) continue;
+
+        p = buf;
+        p[0] = L'\\'; p[1] = L'?'; p[2] = L'?'; p[3] = L'\\'; p += 4;
+        lstrcpynW(p, g_acctRoot, rootLen + 1);   p += rootLen;
+        *p++ = L'\\';
+        lstrcpynW(p, g_acctDst[i], dstLen + 1);  p += dstLen;
+        lstrcpynW(p, rest, restLen + 1);         p += restLen;
+        *p = 0;
+
+        outUS->Length        = (USHORT)((p - buf) * sizeof(WCHAR));
+        outUS->MaximumLength = (USHORT)(outUS->Length + sizeof(WCHAR));
+        outUS->Buffer        = buf;
+        /* 逐字段拷贝，不用 *outOA = *oa：结构体赋值会引入 CRT 的 memcpy */
+        outOA->Length                   = oa->Length;
+        outOA->RootDirectory            = oa->RootDirectory;
+        outOA->ObjectName               = outUS;
+        outOA->Attributes               = oa->Attributes;
+        outOA->SecurityDescriptor       = oa->SecurityDescriptor;
+        outOA->SecurityQualityOfService = oa->SecurityQualityOfService;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 /* ---- NtCreateFile / NtOpenFile：只处理管道路径 ---- */
 typedef NTSTATUS (NTAPI *PFN_NtCreateFile)(
     PHANDLE, ACCESS_MASK, V5_OA*, V5_IOSB*, PLARGE_INTEGER,
@@ -466,11 +565,18 @@ static NTSTATUS NTAPI Hook_NtCreateFile(
     ULONG attr, ULONG share, ULONG disp, ULONG opts, PVOID ea, ULONG ealen)
 {
     const WCHAR* g_apiName = L"NtCreateFile(pipe)";
+    WCHAR abuf[600];
+    V5_OA aoa;
+    V5_US aus;
+
     REWRITE(OBJ_PIPE)
         NTSTATUS r = p_NtCreateFile(h, acc, &oa2, iosb, alloc, attr, share, disp, opts, ea, ealen);
         if (r < 0) r = p_NtCreateFile(h, acc, oa, iosb, alloc, attr, share, disp, opts, ea, ealen);
         return r;
     REWRITE_END()
+
+    /* 账号独立环境：真实用户目录 -> 本实例账号目录 */
+    if (V5AcctRewrite(oa, abuf, 600, &aoa, &aus)) oa = &aoa;
 
     if (g_strong && share == 0 && oa && oa->ObjectName && oa->ObjectName->Length)
     {
@@ -502,11 +608,17 @@ static NTSTATUS NTAPI Hook_NtOpenFile(PHANDLE h, ACCESS_MASK acc, V5_OA* oa,
                                       V5_IOSB* iosb, ULONG share, ULONG opts)
 {
     const WCHAR* g_apiName = L"NtOpenFile(pipe)";
+    WCHAR abuf[600];
+    V5_OA aoa;
+    V5_US aus;
+
     REWRITE(OBJ_PIPE)
         NTSTATUS r = p_NtOpenFile(h, acc, &oa2, iosb, share, opts);
         if (r < 0) r = p_NtOpenFile(h, acc, oa, iosb, share, opts);
         return r;
     REWRITE_END()
+
+    if (V5AcctRewrite(oa, abuf, 600, &aoa, &aus)) oa = &aoa;
 
     if (g_strong && share == 0 && oa && oa->ObjectName && oa->ObjectName->Length)
     {
@@ -522,6 +634,49 @@ static NTSTATUS NTAPI Hook_NtOpenFile(PHANDLE h, ACCESS_MASK acc, V5_OA* oa,
     }
 
     return p_NtOpenFile(h, acc, oa, iosb, share, opts);
+}
+
+/* ---- 属性查询 / 删除：同样按账号目录重定向 ----
+ * GetFileAttributesW / GetFileAttributesExW / DeleteFileW 走的是这些入口，
+ * 不重定向的话程序"探测存在性"看到的是真实用户目录，与随后打开的路径不一致。
+ */
+typedef NTSTATUS (NTAPI *PFN_NtQueryAttributesFile)(V5_OA*, PVOID);
+static PFN_NtQueryAttributesFile p_NtQueryAttributesFile;
+
+static NTSTATUS NTAPI Hook_NtQueryAttributesFile(V5_OA* oa, PVOID info)
+{
+    WCHAR abuf[600];
+    V5_OA aoa;
+    V5_US aus;
+    if (V5AcctRewrite(oa, abuf, 600, &aoa, &aus))
+        return p_NtQueryAttributesFile(&aoa, info);
+    return p_NtQueryAttributesFile(oa, info);
+}
+
+typedef NTSTATUS (NTAPI *PFN_NtQueryFullAttributesFile)(V5_OA*, PVOID);
+static PFN_NtQueryFullAttributesFile p_NtQueryFullAttributesFile;
+
+static NTSTATUS NTAPI Hook_NtQueryFullAttributesFile(V5_OA* oa, PVOID info)
+{
+    WCHAR abuf[600];
+    V5_OA aoa;
+    V5_US aus;
+    if (V5AcctRewrite(oa, abuf, 600, &aoa, &aus))
+        return p_NtQueryFullAttributesFile(&aoa, info);
+    return p_NtQueryFullAttributesFile(oa, info);
+}
+
+typedef NTSTATUS (NTAPI *PFN_NtDeleteFile)(V5_OA*);
+static PFN_NtDeleteFile p_NtDeleteFile;
+
+static NTSTATUS NTAPI Hook_NtDeleteFile(V5_OA* oa)
+{
+    WCHAR abuf[600];
+    V5_OA aoa;
+    V5_US aus;
+    if (V5AcctRewrite(oa, abuf, 600, &aoa, &aus))
+        return p_NtDeleteFile(&aoa);
+    return p_NtDeleteFile(oa);
 }
 
 
@@ -1010,6 +1165,9 @@ static void V5InstallHooks(void)
     V5InstallOne("NtCreateNamedPipeFile", (void**)&p_NtCreateNamedPipeFile, (void*)Hook_NtCreateNamedPipeFile);
     V5InstallOne("NtCreateFile",          (void**)&p_NtCreateFile,          (void*)Hook_NtCreateFile);
     V5InstallOne("NtOpenFile",            (void**)&p_NtOpenFile,            (void*)Hook_NtOpenFile);
+    V5InstallOne("NtQueryAttributesFile", (void**)&p_NtQueryAttributesFile, (void*)Hook_NtQueryAttributesFile);
+    V5InstallOne("NtQueryFullAttributesFile", (void**)&p_NtQueryFullAttributesFile, (void*)Hook_NtQueryFullAttributesFile);
+    V5InstallOne("NtDeleteFile",          (void**)&p_NtDeleteFile,          (void*)Hook_NtDeleteFile);
     V5InstallOne("NtOpenProcess",         (void**)&p_NtOpenProcess,         (void*)Hook_NtOpenProcess);
     V5InstallOne("NtQuerySystemInformation", (void**)&p_NtQuerySystemInformation, (void*)Hook_NtQuerySystemInformation);
     V5InstallOne("NtCreateKey",           (void**)&p_NtCreateKey,           (void*)Hook_NtCreateKey);
@@ -1101,6 +1259,36 @@ static void V5Init(void)
 
     n = GetEnvironmentVariableW(L"V5SharpLog", g_logPath, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) g_logPath[0] = 0;
+
+    /* 账号独立环境：读取真实用户目录前缀与重定向范围 */
+    n = GetEnvironmentVariableW(L"V5Acct", tmp, 64);
+    if (n > 0 && tmp[0] == L'1')
+    {
+        /* 直接读进全局数组，避免在 V5Init 栈上放大缓冲区触发 __chkstk */
+        DWORD rn = GetEnvironmentVariableW(L"V5AcctRoot", g_acctRoot, 400);
+        if (rn > 0 && rn < 400)
+        {
+            WCHAR maskBuf[32];
+            DWORD mask = 0;
+            DWORD mn = GetEnvironmentVariableW(L"V5AcctMask", maskBuf, 32);
+            int rootLen;
+            if (mn > 0 && mn < 32) mask = V5ParseUInt(maskBuf);
+
+            rootLen = (int)lstrlenW(g_acctRoot);
+            while (rootLen > 3 && (g_acctRoot[rootLen - 1] == L'\\' || g_acctRoot[rootLen - 1] == L'/'))
+                g_acctRoot[--rootLen] = 0;
+
+            /* 更具体的前缀先入表：Roaming/Local/LocalLow/Documents 必须先于整个用户目录 */
+            if (mask & 1)  V5AcctAddMap(L"V5AcctRealRoaming",  L"Roaming");
+            if (mask & 2)  V5AcctAddMap(L"V5AcctRealLocal",    L"Local");
+            if (mask & 4)  V5AcctAddMap(L"V5AcctRealLocalLow", L"LocalLow");
+            if (mask & 8)  V5AcctAddMap(L"V5AcctRealDocs",     L"Documents");
+            if (mask & 16) V5AcctAddMap(L"V5AcctRealProfile",  L"Profile");
+
+            if (g_acctMapCount > 0 && g_acctRoot[0]) g_acct = 1;
+        }
+        else g_acctRoot[0] = 0;
+    }
 
     g_logOn = (g_logPath[0] != 0) ? 1 : 0;      /* 提前开日志，好记录 hook 安装结果 */
     V5InitHideList();

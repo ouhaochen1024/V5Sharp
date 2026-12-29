@@ -95,6 +95,15 @@ public class GlassForm : Form
     /// <summary>标题栏右侧的胶囊入口文字（如「官方」），为空则不显示</summary>
     public string TitleActionText { get; set; } = "";
 
+    /// <summary>是否显示标题栏的最小化按钮（固定尺寸的对话框通常关掉）</summary>
+    public bool ShowMinimizeButton { get; set; } = true;
+
+    /// <summary>是否显示标题栏的置顶图钉（对话框通常关掉）</summary>
+    public bool ShowPinButton { get; set; } = true;
+
+    /// <summary>是否允许拖边框缩放、双击标题栏最大化（固定尺寸对话框关掉）</summary>
+    public bool Resizable { get; set; } = true;
+
     /// <summary>标题栏胶囊被点击时触发</summary>
     public event EventHandler? TitleActionClicked;
 
@@ -267,8 +276,8 @@ public class GlassForm : Form
 
         DrawTitleAction(g);
 
-        DrawChromeButton(g, _btnMin, 0);
-        DrawChromeButton(g, _btnPin, 1);
+        if (!_btnMin.IsEmpty) DrawChromeButton(g, _btnMin, 0);
+        if (!_btnPin.IsEmpty) DrawChromeButton(g, _btnPin, 1);
         DrawChromeButton(g, _btnClose, 2);
     }
 
@@ -299,16 +308,29 @@ public class GlassForm : Form
         int y = (TitleBarHeight - size) / 2;
         int right = Width - S(18);
         _btnClose = new Rectangle(right - size, y, size, size);
-        _btnPin = new Rectangle(_btnClose.Left - size - S(6), y, size, size);
-        _btnMin = new Rectangle(_btnPin.Left - size - S(6), y, size, size);
+        int leftMost = _btnClose.Left;
 
-        // 标题栏胶囊入口：放在最小化按钮左侧，宽度按文字自适应
+        if (ShowPinButton)
+        {
+            _btnPin = new Rectangle(leftMost - size - S(6), y, size, size);
+            leftMost = _btnPin.Left;
+        }
+        else _btnPin = Rectangle.Empty;
+
+        if (ShowMinimizeButton)
+        {
+            _btnMin = new Rectangle(leftMost - size - S(6), y, size, size);
+            leftMost = _btnMin.Left;
+        }
+        else _btnMin = Rectangle.Empty;
+
+        // 标题栏胶囊入口：放在剩余按钮的左侧，宽度按文字自适应
         if (!string.IsNullOrEmpty(TitleActionText))
         {
             int textW = Theme.MeasureWidth(TitleActionText, Theme.FontSmall);
             int h = S(26);
             int w = textW + S(34);          // 文字 + 左侧图标 + 内边距
-            int x = _btnMin.Left - S(16) - w;
+            int x = leftMost - S(16) - w;
             int cy = (TitleBarHeight - h) / 2;
             _btnAction = new Rectangle(x, cy, w, h);
         }
@@ -419,8 +441,8 @@ public class GlassForm : Form
     {
         int hover = -1;
         if (_btnClose.Contains(e.Location)) hover = 2;
-        else if (_btnPin.Contains(e.Location)) hover = 1;
-        else if (_btnMin.Contains(e.Location)) hover = 0;
+        else if (!_btnPin.IsEmpty && _btnPin.Contains(e.Location)) hover = 1;
+        else if (!_btnMin.IsEmpty && _btnMin.Contains(e.Location)) hover = 0;
 
         bool overAction = !_btnAction.IsEmpty && _btnAction.Contains(e.Location);
         if (overAction != _hoverAction)
@@ -434,8 +456,7 @@ public class GlassForm : Form
         {
             _hoverButton = hover;
             Cursor = hover >= 0 || overAction ? Cursors.Hand : Cursors.Default;
-            Invalidate(new Rectangle(_btnMin.X - 4, _btnMin.Y - 4,
-                                     _btnClose.Right - _btnMin.X + 8, _btnMin.Height + 8));
+            Invalidate(new Rectangle(0, 0, Width, TitleBarHeight));
         }
         base.OnMouseMove(e);
     }
@@ -469,8 +490,8 @@ public class GlassForm : Form
         if (e.Button == MouseButtons.Left)
         {
             if (_btnClose.Contains(e.Location)) { Close(); return; }
-            if (_btnMin.Contains(e.Location)) { WindowState = FormWindowState.Minimized; return; }
-            if (_btnPin.Contains(e.Location))
+            if (!_btnMin.IsEmpty && _btnMin.Contains(e.Location)) { WindowState = FormWindowState.Minimized; return; }
+            if (!_btnPin.IsEmpty && _btnPin.Contains(e.Location))
             {
                 Pinned = !Pinned;
                 Invalidate(new Rectangle(_btnPin.X - 4, _btnPin.Y - 4,
@@ -488,7 +509,7 @@ public class GlassForm : Form
 
     protected override void OnDoubleClick(EventArgs e)
     {
-        if (PointToClient(MousePosition).Y < TitleBarHeight)
+        if (Resizable && PointToClient(MousePosition).Y < TitleBarHeight)
         {
             WindowState = WindowState == FormWindowState.Maximized
                 ? FormWindowState.Normal
@@ -502,7 +523,7 @@ public class GlassForm : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal)
+        if (Resizable && m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal)
         {
             base.WndProc(ref m);
             if ((int)m.Result != HTCLIENT) return;

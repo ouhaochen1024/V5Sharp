@@ -18,10 +18,16 @@ public sealed class Instance : IDisposable
 
     public int Pid { get; internal set; }
     public uint GroupId { get; init; }
+
+    /// <summary>启动序号（1 起，按启动先后递增）：标题模板里的 {index} 与音频策略用它做稳定标识</summary>
+    public int Ordinal { get; internal set; }
     public string ExePath { get; internal set; } = "";
     public string ExeName { get; internal set; } = "";
     public DateTime StartTime { get; init; } = DateTime.Now;
     public string? HookLogPath { get; init; }
+
+    /// <summary>账号独立环境目录（未启用时为 null）</summary>
+    public string? AccountDir { get; init; }
 
     public IntPtr ProcessHandle { get; internal set; } = IntPtr.Zero;
     public bool IsRunning { get; private set; } = true;
@@ -181,6 +187,7 @@ public sealed class InstanceManager : IDisposable
     private readonly List<Instance> _instances = new();
     private readonly object _gate = new();
     private long _nextGroup;
+    private int _nextOrdinal;
 
     /// <summary>需要写进 UI 日志的事件（接替成功、等待接替等）</summary>
     public event Action<string>? Notify;
@@ -204,8 +211,17 @@ public sealed class InstanceManager : IDisposable
     public Instance LaunchOne(LaunchOptions opt)
     {
         uint group = NextGroup();
-        Instance inst = Launcher.Launch(opt, group);
-        lock (_gate) _instances.Add(inst);
+        // 序号要在启动前定下来：账号独立环境按序号分配 account-01、account-02……槽位目录
+        int slot;
+        lock (_gate) slot = _nextOrdinal + 1;
+
+        Instance inst = Launcher.Launch(opt, group, slot);
+        lock (_gate)
+        {
+            if (slot > _nextOrdinal) _nextOrdinal = slot;
+            inst.Ordinal = slot;
+            _instances.Add(inst);
+        }
         return inst;
     }
 
@@ -221,9 +237,32 @@ public sealed class InstanceManager : IDisposable
             {
                 Instance inst = LaunchOne(opt);
                 started.Add(inst);
-                log?.Invoke($"已启动实例 #{started.Count}  PID={inst.Pid}  组号={inst.GroupId}");
-                if (i < count - 1) Thread.Sleep(600);   // 错开启动，避免目标自身初始化竞争
+                log?.Invoke($"已启动实例 #{started.Count}  PID={inst.Pid}  组号={inst.GroupId}" +
+                            (inst.AccountDir is null ? "" : $"  账号目录={inst.AccountDir}"));
+                if (i < count - 1)
+                {
+                    if (opt.SequentialLaunch)
+                    {
+                        // 顺序启动：等这一个实例的窗口真正出现并响应，再拉起下一个
+                        log?.Invoke($"实例 #{started.Count} 已启动，等待窗口就绪后继续…");
+                        IntPtr hwnd = WindowArranger.WaitForWindow(inst.Pid, SequentialWaitMs, ct);
+                        if (hwnd == IntPtr.Zero)
+                        {
+                            if (ct.IsCancellationRequested) break;
+                            log?.Invoke(WindowArranger.IsProcessAlive(inst.Pid)
+                                ? $"实例 #{started.Count} 的窗口在 {SequentialWaitMs / 1000} 秒内未就绪，继续启动下一个"
+                                : $"实例 #{started.Count} 已退出，继续启动下一个");
+                        }
+                        else
+                        {
+                            log?.Invoke($"实例 #{started.Count} 的窗口已就绪，继续启动下一个");
+                        }
+                        continue;
+                    }
+                    Thread.Sleep(Math.Max(0, opt.LaunchGapMs));   // 错开启动，避免目标自身初始化竞争
+                }
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 log?.Invoke($"第 {i + 1} 个实例启动失败: {ex.Message}");
@@ -232,6 +271,9 @@ public sealed class InstanceManager : IDisposable
         }
         return started;
     }
+
+    /// <summary>顺序启动时，单个实例等待窗口就绪的最长时间</summary>
+    private const int SequentialWaitMs = 30_000;
 
     /// <summary>刷新所有实例状态，并裁剪过期的历史记录。</summary>
     public void Refresh()

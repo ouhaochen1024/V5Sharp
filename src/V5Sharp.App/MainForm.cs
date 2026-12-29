@@ -21,6 +21,12 @@ public sealed class MainForm : GlassForm
     private readonly InstanceManager _manager = new();
     private readonly AppConfig _config;
     private readonly string _configPath = AppConfig.DefaultPath;
+    private readonly WindowLayoutSettings _layout;
+    private readonly AccountEnvSettings _account;
+    private readonly AudioPolicy _audio = new();
+    /// <summary>正在排列窗口（自动排列与手动「重新排列」互斥）</summary>
+    private bool _arranging;
+    private CancellationTokenSource? _arrangeCts;
 
     private readonly GlassPanel _cardForm = new();
     private readonly GlassPanel _cardList = new();
@@ -63,6 +69,14 @@ public sealed class MainForm : GlassForm
     private readonly GlassButton _btnClearLog = new();
     private readonly GlassButton _btnAdvanced = new();
     private readonly GlassButton _btnPanels = new();
+    private readonly GlassButton _btnLayout = new();
+    private readonly GlassButton _btnRearrange = new();
+    private readonly GlassButton _btnAccount = new();
+    private readonly Label _lblArrange = new();
+    private readonly Label _lblListHint = new();
+    private readonly Label _lblAccount = new();
+    private readonly GlassToggle _tgArrange = new();
+    private readonly GlassToggle _tgAccount = new();
 
     private readonly GlassToggle _tgLog = new();
     private readonly GlassToggle _tgStrong = new();
@@ -98,6 +112,8 @@ public sealed class MainForm : GlassForm
     public MainForm()
     {
         _config = AppConfig.Load(_configPath);
+        _layout = LayoutStore.Load(LayoutStore.DefaultPath);
+        _account = AccountStore.Load(AccountStore.DefaultPath);
         _panelsOpen = _config.PanelsOpen;
 
         TitleText = "V5多开器Pro";
@@ -133,7 +149,7 @@ public sealed class MainForm : GlassForm
         };
 
         _timer.Interval = 1000;
-        _timer.Tick += (_, _) => RefreshList();
+        _timer.Tick += (_, _) => { RefreshList(); ApplyAudioPolicy(); };
         _timer.Start();
 
         // 接替事件（启动器退出、客户端接管）直接写进运行日志
@@ -142,7 +158,10 @@ public sealed class MainForm : GlassForm
         FormClosing += (_, _) =>
         {
             _timer.Stop();
+            try { _arrangeCts?.Cancel(); } catch { /* 忽略 */ }
             SaveConfig();
+            SaveLayout();
+            SaveAccount();
             _manager.Dispose();
         };
     }
@@ -172,8 +191,10 @@ public sealed class MainForm : GlassForm
         _tips.SetItems(new[]
         {
             "选好程序点「启动全部」即可多开，配置会自动推断",
-            "程序由启动器拉起新进程时会自动跟随，无需刷新",
-            "全局隐藏：让对方看不到其他实例",
+            "窗口布局：按网格排列，可设标题、不透明度和音量",
+            "双击实例把窗口置前；右键打开改名日志目录",
+            "自动音量：失焦降音量；只留一个声音：其余静音",
+            "账号独立环境：每个账号独立数据目录与登录配置",
             "加强模式：每个实例独立文件锁与临时目录"
         });
 
@@ -226,6 +247,37 @@ public sealed class MainForm : GlassForm
 
         _tgLog.Checked = true;
 
+        // 窗口布局入口 + 启动后自动排列
+        StyleLabel(_lblArrange, "启动后自动排列", Theme.FontSmall, Theme.TextSecondary);
+        _tgArrange.CheckedChanged += (_, _) =>
+        {
+            if (_layout.AutoArrange == _tgArrange.Checked) return;
+            _layout.AutoArrange = _tgArrange.Checked;
+            SaveLayout();
+        };
+        _btnLayout.Text = "窗口布局…";
+        _btnLayout.Variant = GlassButton.Kind.Soft;
+        _btnLayout.Font = Theme.FontSmallMedium;
+        _btnLayout.Click += (_, _) => OpenLayoutDialog();
+
+        _btnRearrange.Text = "重新排列";
+        _btnRearrange.Variant = GlassButton.Kind.Soft;
+        _btnRearrange.Font = Theme.FontSmallMedium;
+        _btnRearrange.Click += (_, _) => _ = ArrangeRunningAsync(waitMs: 2500);
+
+        // 账号独立环境入口 + 开关
+        StyleLabel(_lblAccount, "独立账号环境", Theme.FontSmall, Theme.TextSecondary);
+        _tgAccount.CheckedChanged += (_, _) =>
+        {
+            if (_account.Enabled == _tgAccount.Checked) return;
+            _account.Enabled = _tgAccount.Checked;
+            SaveAccount();
+        };
+        _btnAccount.Text = "账号环境…";
+        _btnAccount.Variant = GlassButton.Kind.Soft;
+        _btnAccount.Font = Theme.FontSmallMedium;
+        _btnAccount.Click += (_, _) => OpenAccountDialog();
+
         _btnLaunch.Text = "启动全部";
         _btnLaunch.Variant = GlassButton.Kind.Primary;
         _btnLaunch.Click += (_, _) => LaunchAll();
@@ -259,6 +311,8 @@ public sealed class MainForm : GlassForm
             _lblHide, _inHide,
             _lblCount, _btnMinus, _lblCountValue, _btnPlus, _lblLogSwitch, _tgLog,
             _lblStrong, _tgStrong, _lblGlobalHide, _tgGlobalHide,
+            _lblArrange, _tgArrange, _btnLayout,
+            _lblAccount, _tgAccount, _btnAccount,
             _lblReg, _inRegFilter,
             _btnLaunch, _btnAdd, _btnKill, _btnPanels, _divider, _tips
         });
@@ -269,9 +323,17 @@ public sealed class MainForm : GlassForm
         _lblStat.AutoSize = false;
         _lblStat.TextAlign = ContentAlignment.MiddleRight;
 
-        _list.RowActivated += (_, inst) => OpenHookLog(inst);
+        _lblListHint.Text = "双击实例把窗口置前 · 右键打开日志目录";
+        _lblListHint.Font = Theme.FontSmall;
+        _lblListHint.ForeColor = Theme.TextMuted;
+        _lblListHint.BackColor = Color.Transparent;
+        _lblListHint.AutoSize = false;
+        _lblListHint.TextAlign = ContentAlignment.MiddleLeft;
 
-        _cardList.Controls.AddRange(new Control[] { _lblListTitle, _lblStat, _barList, _list });
+        _list.RowActivated += (_, inst) => ActivateInstance(inst);
+        _list.RowContextActivated += (_, inst) => OpenHookLog(inst);
+
+        _cardList.Controls.AddRange(new Control[] { _lblListTitle, _lblStat, _barList, _list, _btnRearrange, _lblListHint });
 
         // ---- 日志 ----
         StyleLabel(_lblLogTitle, "运行日志", Theme.FontHero, Theme.TextPrimary);
@@ -600,6 +662,16 @@ public sealed class MainForm : GlassForm
             y += pairH + S(6);
         }
 
+        // 窗口布局入口（左）+ 启动后自动排列开关（右）
+        _btnLayout.SetBounds(p, y - S(2), FitButtonWidth(_btnLayout), S(30));
+        LayoutSwitchPairEnd(_lblArrange, _tgArrange, p + w, y);
+        y += S(30) + S(8);
+
+        // 账号独立环境入口（左）+ 开关（右）
+        _btnAccount.SetBounds(p, y - S(2), FitButtonWidth(_btnAccount), S(30));
+        LayoutSwitchPairEnd(_lblAccount, _tgAccount, p + w, y);
+        y += S(30) + S(8);
+
         // 高级选项（默认收起）：注册表隔离关键词
         if (_advancedOpen)
         {
@@ -749,7 +821,15 @@ public sealed class MainForm : GlassForm
         _lblStat.SetBounds(_cardList.Width - p - S(180), S(14), S(180), titleH);
 
         int listTop = S(14) + titleH + S(10);
-        _list.SetBounds(S(10), listTop, _cardList.Width - S(20), Math.Max(S(60), _cardList.Height - listTop - S(10)));
+        // 底部留一行放「重新排列」按钮与操作提示
+        int footerH = S(44);
+        int footerY = _cardList.Height - footerH;
+        _list.SetBounds(S(10), listTop, _cardList.Width - S(20), Math.Max(S(60), footerY - listTop - S(2)));
+
+        int btnW = FitButtonWidth(_btnRearrange);
+        int btnH = S(30);
+        _btnRearrange.SetBounds(_cardList.Width - p - btnW, footerY + (footerH - btnH) / 2, btnW, btnH);
+        _lblListHint.SetBounds(p, footerY, Math.Max(S(60), _cardList.Width - p * 2 - btnW - S(10)), footerH);
     }
 
     private void LayoutLogCard()
@@ -783,6 +863,8 @@ public sealed class MainForm : GlassForm
         _tgLog.Checked = _config.WriteHookLog;
         _tgStrong.Checked = _config.StrongMode;
         _tgGlobalHide.Checked = _config.GlobalHide;
+        _tgArrange.Checked = _layout.AutoArrange;
+        _tgAccount.Checked = _account.Enabled;
 
         // 关键词有值才展开高级区，普通用户完全看不到这一项
         _inRegFilter.Text = _config.RegFilter;
@@ -816,6 +898,161 @@ public sealed class MainForm : GlassForm
         _config.PanelsOpen = _panelsOpen;
         _config.TopMost = TopMost;
         try { _config.Save(_configPath); } catch { /* 忽略 */ }
+    }
+
+    // ============================== 窗口布局 / 音量策略 ==============================
+
+    private void SaveLayout()
+    {
+        try { LayoutStore.Save(LayoutStore.DefaultPath, _layout); } catch { /* 忽略 */ }
+    }
+
+    private void OpenLayoutDialog()
+    {
+        using var dlg = new LayoutDialog(_layout);
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Result is null) return;
+
+        var result = dlg.Result;
+        _layout.CopyFrom(result);
+        _layout.Presets = result.Presets;
+        _tgArrange.Checked = _layout.AutoArrange;
+        SaveLayout();
+        AppendLog("窗口布局已保存：" + _layout.Summary());
+        ApplyAudioPolicy();
+
+        if (!dlg.ApplyNow) return;
+        if (_manager.RunningCount == 0)
+        {
+            AppendLog("当前没有运行中的实例；下次启动全部时会按新布局自动排列");
+            return;
+        }
+        _ = ArrangeRunningAsync(waitMs: 1500);
+    }
+
+    /// <summary>当前运行中实例的布局目标快照（按启动顺序，带序号）</summary>
+    private LayoutTarget[] SnapshotTargets()
+    {
+        var list = new List<LayoutTarget>();
+        foreach (var i in _manager.Instances)
+        {
+            if (!i.IsRunning) continue;
+            list.Add(new LayoutTarget
+            {
+                Ordinal = i.Ordinal,
+                Pid = i.Pid,
+                ExeStem = Path.GetFileNameWithoutExtension(string.IsNullOrEmpty(i.ExePath) ? i.ExeName : i.ExePath)
+            });
+        }
+        return list.ToArray();
+    }
+
+    /// <summary>
+    /// 排列当前运行中的实例窗口。waitMs &gt; 0 时先等窗口就绪（启动后自动排列用）；
+    /// 未就绪/未响应的窗口会被跳过，返回的报告里带跳过列表，便于稍后补排。
+    /// </summary>
+    private async Task<ArrangeReport?> ArrangeRunningAsync(int waitMs)
+    {
+        if (_arranging) return null;
+        var targets = SnapshotTargets();
+        if (targets.Length == 0)
+        {
+            AppendLog("当前没有运行中的实例可排列");
+            return null;
+        }
+
+        _arranging = true;
+        _btnRearrange.Enabled = false;
+        _arrangeCts?.Dispose();
+        _arrangeCts = new CancellationTokenSource();
+        var ct = _arrangeCts.Token;
+
+        ArrangeReport? report = null;
+        try
+        {
+            var settings = _layout.Clone();
+            await Task.Run(() => report = WindowArranger.Arrange(targets, settings, waitMs, AppendLog, ct));
+            if (report is null || IsDisposed || Disposing) return report;
+
+            foreach (string note in report.Notes) AppendLog(note);
+            AppendLog(report.SkippedOrdinals.Count == 0
+                ? $"已排列 {report.Arranged} 个窗口"
+                : $"已排列 {report.Arranged} 个窗口，{report.SkippedOrdinals.Count} 个窗口未就绪（稍后会自动补排，也可点「重新排列」）");
+        }
+        catch (Exception ex)
+        {
+            AppendLog("排列窗口失败：" + ex.Message);
+            report = null;
+        }
+        finally
+        {
+            _arranging = false;
+            if (!IsDisposed && !Disposing)
+            {
+                _btnRearrange.Enabled = true;
+                RefreshList();
+                ApplyAudioPolicy();
+            }
+        }
+        return report;
+    }
+
+    /// <summary>
+    /// 启动后排完一轮，对"当时还没就绪"的实例继续观察 20 秒；
+    /// 一旦有窗口出现就重新排列全部窗口（对应参考实现"恢复响应后自动补做配置"）。
+    /// </summary>
+    private async Task RetrySkippedArrangeAsync(List<int> skipped)
+    {
+        var pending = new HashSet<int>(skipped);
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (pending.Count > 0 && DateTime.UtcNow < deadline && !IsDisposed && !Disposing)
+        {
+            await Task.Delay(600);
+            if (IsDisposed || Disposing || _arranging) continue;
+
+            bool anyReady = false;
+            foreach (var t in SnapshotTargets())
+            {
+                if (!pending.Contains(t.Ordinal)) continue;
+                if (WindowArranger.FindReadyWindow(t.Pid) != IntPtr.Zero) { anyReady = true; break; }
+                if (!WindowArranger.IsProcessAlive(t.Pid)) pending.Remove(t.Ordinal);
+            }
+            if (!anyReady) continue;
+
+            AppendLog("此前未就绪的窗口已出现，重新排列…");
+            await ArrangeRunningAsync(waitMs: 0);
+            return;
+        }
+    }
+
+    /// <summary>双击实例行：把它的窗口提到最前</summary>
+    private void ActivateInstance(Instance inst)
+    {
+        if (!inst.IsRunning) return;
+        IntPtr hwnd = WindowManager.FindMainWindow(inst.Pid);
+        if (hwnd == IntPtr.Zero)
+        {
+            AppendLog($"实例 #{inst.Ordinal}（PID={inst.Pid}）的窗口还没有出现");
+            return;
+        }
+        AppendLog(WindowManager.Activate(hwnd)
+            ? $"已切换到实例 #{inst.Ordinal}（PID={inst.Pid}）"
+            : $"未能激活实例 #{inst.Ordinal} 的窗口（系统前台锁限制）");
+    }
+
+    /// <summary>每秒按当前焦点套用音量策略（自动音量 / 只保留一个声音）</summary>
+    private void ApplyAudioPolicy()
+    {
+        try
+        {
+            if (_manager.RunningCount == 0)
+            {
+                if (_audio.HasApplied) _audio.Reset();
+                return;
+            }
+            if (!AudioPolicy.IsActive(_layout) && !_audio.HasApplied) return;
+            _audio.Apply(_manager.Instances, _layout, WindowManager.GetForegroundPid());
+        }
+        catch { /* 音频服务异常不影响多开主流程 */ }
     }
 
     private void SetExePath(string path, bool keepWorkDir = false)
@@ -959,8 +1196,45 @@ public sealed class MainForm : GlassForm
         StrongMode = _tgStrong.Checked,
         StrongSuffixes = _config.StrongSuffixes,
         GlobalHide = _tgGlobalHide.Checked,
-        RegFilter = _inRegFilter.Text.Trim()
+        RegFilter = _inRegFilter.Text.Trim(),
+        AccountEnv = BuildAccountEnv()
     };
+
+    /// <summary>按界面开关生成账号环境设置（关闭时 Enabled=false，其余设置保留）</summary>
+    private AccountEnvSettings BuildAccountEnv()
+    {
+        var s = _account.Clone();
+        s.Enabled = _tgAccount.Checked;
+        return s;
+    }
+
+    private void SaveAccount()
+    {
+        try { AccountStore.Save(AccountStore.DefaultPath, _account); } catch { /* 忽略 */ }
+    }
+
+    private void OpenAccountDialog()
+    {
+        var current = _account.Clone();
+        current.Enabled = _tgAccount.Checked;
+        using var dlg = new AccountDialog(current);
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Result is null) return;
+
+        var result = dlg.Result;
+        _account.CopyFrom(result);
+        _account.Enabled = _tgAccount.Checked;   // 开关以主界面为准，对话框不改它
+        _account.Normalize();
+        SaveAccount();
+        AppendLog("账号独立环境设置已保存：" +
+                  (_account.Enabled ? $"隔离 {_account.ScopeSummary()}" : "未启用（开关在左侧）") +
+                  "，根目录 " + SafeAccountRoot(_account));
+    }
+
+    private static string SafeAccountRoot(AccountEnvSettings s)
+    {
+        try { return AccountEnvironment.ResolveRoot(s); }
+        catch { return s.RootDir; }
+    }
 
     private async void LaunchAll()
     {
@@ -969,9 +1243,13 @@ public sealed class MainForm : GlassForm
         if (!File.Exists(opt.ExePath)) { Warn("请先选择一个有效的 exe 文件"); return; }
 
         int count = _count;   // 启动期间用户可能还在点 +/-
+        opt.SequentialLaunch = _layout.SequentialLaunch;
         SetBusy(true);
         AppendLog($"开始启动 {count} 个实例：{Path.GetFileName(opt.ExePath)}");
         AppendLog($"工作目录：{opt.WorkingDirectory ?? Path.GetDirectoryName(opt.ExePath)}");
+        if (opt.SequentialLaunch) AppendLog("顺序启动已开启：等上一个窗口就绪后再启动下一个");
+        if (opt.AccountEnv is { Enabled: true } acctCfg)
+            AppendLog($"账号独立环境：已启用（{SafeAccountRoot(acctCfg)}，隔离 {acctCfg.ScopeSummary()}）");
 
         List<Instance> started = new();
         try
@@ -988,8 +1266,18 @@ public sealed class MainForm : GlassForm
             RefreshList();
         }
 
-        // 等过"接替"窗口再判断：启动器型目标此时应该已经跟到客户端进程中
-        await Task.Delay(8000);
+        if (_layout.AutoArrange && started.Count > 0)
+        {
+            AppendLog("等待窗口就绪并自动排列…");
+            var report = await ArrangeRunningAsync(waitMs: 15000);
+            if (report is { SkippedOrdinals.Count: > 0 })
+                _ = RetrySkippedArrangeAsync(report.SkippedOrdinals);
+        }
+        else
+        {
+            // 等过"接替"窗口再判断：启动器型目标此时应该已经跟到客户端进程中
+            await Task.Delay(8000);
+        }
         if (IsDisposed || Disposing) return;
 
         foreach (var inst in started.Where(i => !i.IsRunning && i.ChaseCount == 0))
@@ -1007,13 +1295,15 @@ public sealed class MainForm : GlassForm
         try
         {
             var inst = _manager.LaunchOne(opt);
-            AppendLog($"已追加实例 PID={inst.Pid} 组号={inst.GroupId}");
+            AppendLog($"已追加实例 PID={inst.Pid} 组号={inst.GroupId}" +
+                      (inst.AccountDir is null ? "" : $" 账号目录={inst.AccountDir}"));
         }
         catch (Exception ex)
         {
             AppendLog("追加失败: " + ex.Message);
         }
         RefreshList();
+        if (_layout.AutoArrange) _ = ArrangeRunningAsync(waitMs: 10000);
     }
 
     private void KillAll()
