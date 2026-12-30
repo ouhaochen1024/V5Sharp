@@ -38,6 +38,16 @@ public sealed class AccountEnvSettings
     /// <summary>额外环境变量：每项 KEY=VALUE，用 ; 或换行分隔；支持 {root} {roaming} 等占位符</summary>
     public string ExtraEnv { get; set; } = "";
 
+    /// <summary>
+    /// 隔离游戏数据（阴阳师）：把游戏工作目录 Documents 下的账号配置
+    /// （clientconfig / userdata 等）映射到各账号槽位目录的 GameData 下。
+    /// 资源类大目录不受影响，仍共用游戏目录里的那份。
+    /// </summary>
+    public bool IsolateGameData { get; set; }
+
+    /// <summary>账号槽位首次创建时从现有游戏 Documents 继承配置（clientconfig 等）</summary>
+    public bool SeedGameData { get; set; } = true;
+
     public AccountEnvSettings Clone() => (AccountEnvSettings)MemberwiseClone();
 
     /// <summary>整体复制另一份设置的内容（保持当前对象引用不变）</summary>
@@ -55,6 +65,8 @@ public sealed class AccountEnvSettings
         SeedRoaming = other.SeedRoaming;
         SeedLocal = other.SeedLocal;
         ExtraEnv = other.ExtraEnv;
+        IsolateGameData = other.IsolateGameData;
+        SeedGameData = other.SeedGameData;
     }
 
     public void Normalize()
@@ -75,6 +87,7 @@ public sealed class AccountEnvSettings
         if (RedirectDocuments) parts.Add("文档");
         if (RedirectUserProfile) parts.Add("用户目录");
         if (RedirectTemp) parts.Add("TEMP");
+        if (IsolateGameData) parts.Add("游戏数据");
         return parts.Count == 0 ? "仅独立目录（不重定向）" : string.Join("、", parts);
     }
 }
@@ -90,6 +103,8 @@ public sealed class PreparedAccountEnv
     public string Temp { get; init; } = "";
     public string Documents { get; init; } = "";
     public string Profile { get; init; } = "";
+    /// <summary>游戏数据隔离目录（account-NN\GameData）；未启用或未找到游戏 Documents 时为空</summary>
+    public string GameData { get; init; } = "";
 
     /// <summary>要注入到目标进程的环境变量（APPDATA/TEMP… 以及给注入模块的 V5Acct* 配置）</summary>
     public Dictionary<string, string> Vars { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -121,6 +136,12 @@ public static class AccountEnvironment
 
     private const string SeedMarker = ".seeded";
 
+    /// <summary>游戏 Documents 目录下按账号隔离的配置项（文件或子目录）：阴阳师客户端配置</summary>
+    public static readonly string[] GameDataItems =
+    {
+        "clientconfig", "cloudconfig", "videoconfig", "featherconfig", "logoconfig", "userdata"
+    };
+
     public static string DefaultRoot =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "V5Sharp", "accounts");
 
@@ -129,6 +150,14 @@ public static class AccountEnvironment
         string root = string.IsNullOrWhiteSpace(s.RootDir) ? DefaultRoot : s.RootDir.Trim();
         root = Environment.ExpandEnvironmentVariables(root);
         return Path.GetFullPath(root);
+    }
+
+    /// <summary>游戏数据目录：游戏工作目录下的 Documents（阴阳师桌面版把账号配置写在这里）</summary>
+    public static string ResolveGameDocs(string? workDir)
+    {
+        if (string.IsNullOrWhiteSpace(workDir)) return "";
+        try { return Path.Combine(Path.GetFullPath(workDir.Trim().Trim('"')), "Documents"); }
+        catch { return ""; }
     }
 
     /// <summary>槽位目录名：account-01、account-02……</summary>
@@ -140,7 +169,7 @@ public static class AccountEnvironment
     /// </summary>
     public static PreparedAccountEnv Prepare(AccountEnvSettings s, int slot, uint groupId,
         string? realRoaming = null, string? realLocal = null, string? realUserProfile = null,
-        string? realDocuments = null)
+        string? realDocuments = null, string? workDir = null)
     {
         s.Normalize();
         slot = Math.Max(1, slot);
@@ -170,6 +199,52 @@ public static class AccountEnvironment
         if (s.RedirectDocuments) Directory.CreateDirectory(dirDocs);
         if (s.RedirectUserProfile) Directory.CreateDirectory(dirProfile);
 
+        // ---- 游戏数据目录隔离（阴阳师）：把游戏 Documents 下的账号配置映射到本槽位 GameData ----
+        string dirGame = "";
+        var gameMaps = new List<(string Src, string DstRel)>();
+        var gameNotes = new List<string>();
+        if (s.IsolateGameData)
+        {
+            string gameDocs = ResolveGameDocs(workDir);
+            if (gameDocs.Length > 0 && Directory.Exists(gameDocs))
+            {
+                dirGame = Path.Combine(slotDir, "GameData");
+                Directory.CreateDirectory(dirGame);
+
+                foreach (string item in GameDataItems)
+                    gameMaps.Add((Path.Combine(gameDocs, item), "GameData\\" + item));
+
+                string marker = Path.Combine(dirGame, SeedMarker);
+                if (s.SeedGameData && !File.Exists(marker))
+                {
+                    int copied = 0, failed = 0;
+                    foreach (string item in GameDataItems)
+                    {
+                        string src = Path.Combine(gameDocs, item);
+                        string dst = Path.Combine(dirGame, item);
+                        if (File.Exists(src))
+                        {
+                            try
+                            {
+                                if (!File.Exists(dst)) { File.Copy(src, dst, false); copied++; }
+                            }
+                            catch { failed++; }
+                        }
+                        else if (Directory.Exists(src))
+                        {
+                            copied += CopyDir(src, dst, gameNotes);
+                        }
+                    }
+                    gameNotes.Add($"游戏数据：已继承 {copied} 个配置项" + (failed > 0 ? $"（{failed} 个被占用/失败已跳过）" : ""));
+                    try { File.WriteAllText(marker, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")); } catch { /* 忽略 */ }
+                }
+            }
+            else
+            {
+                gameNotes.Add("游戏数据：未找到游戏目录下的 Documents，本次跳过游戏数据隔离");
+            }
+        }
+
         var env = new PreparedAccountEnv
         {
             Slot = slot,
@@ -180,12 +255,14 @@ public static class AccountEnvironment
             Temp = dirTemp,
             Documents = dirDocs,
             Profile = dirProfile,
+            GameData = dirGame,
             HookMask = (s.RedirectRoaming ? BitRoaming : 0)
                      | (s.RedirectLocal ? BitLocal : 0)
                      | (s.RedirectLocalLow ? BitLocalLow : 0)
                      | (s.RedirectDocuments ? BitDocuments : 0)
                      | (s.RedirectUserProfile ? BitProfile : 0)
         };
+        if (gameNotes.Count > 0) env.Notes.AddRange(gameNotes);
 
         // ---- 首次创建时的种子复制 ----
         if (s.SeedOnCreate)
@@ -212,17 +289,22 @@ public static class AccountEnvironment
         }
         if (s.RedirectUserProfile) env.Vars["USERPROFILE"] = dirProfile;
 
-        // 给注入模块的路径重定向配置
-        if (env.HookMask != 0)
+        // 给注入模块的路径重定向配置（用户目录映射 + 游戏 Documents 配置的额外映射）
+        if (env.HookMask != 0 || gameMaps.Count > 0)
         {
             env.Vars["V5Acct"] = "1";
             env.Vars["V5AcctRoot"] = slotDir;
             env.Vars["V5AcctMask"] = env.HookMask.ToString(CultureInfo.InvariantCulture);
-            env.Vars["V5AcctRealRoaming"] = roaming;
-            env.Vars["V5AcctRealLocal"] = local;
-            env.Vars["V5AcctRealLocalLow"] = localLow;
-            env.Vars["V5AcctRealDocs"] = documents;
-            env.Vars["V5AcctRealProfile"] = userProfile;
+            if (env.HookMask != 0)
+            {
+                env.Vars["V5AcctRealRoaming"] = roaming;
+                env.Vars["V5AcctRealLocal"] = local;
+                env.Vars["V5AcctRealLocalLow"] = localLow;
+                env.Vars["V5AcctRealDocs"] = documents;
+                env.Vars["V5AcctRealProfile"] = userProfile;
+            }
+            if (gameMaps.Count > 0)
+                env.Vars["V5AcctExtra"] = string.Join(";", gameMaps.Select(m => m.Src + "=>" + m.DstRel));
         }
 
         // ---- 额外环境变量（支持占位符，可覆盖上面的默认值） ----

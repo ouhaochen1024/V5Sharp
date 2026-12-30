@@ -13,6 +13,9 @@ public sealed class LayoutDialog : GlassForm
     private readonly List<MonitorInfo> _monitors;
     private List<LayoutPreset> _presets;
     private int _monitorIndex;
+    private readonly int _previewCount;
+
+    private readonly LayoutPreview _preview = new();
 
     private readonly GlassPanel _cardGrid = new();
     private readonly GlassPanel _cardLook = new();
@@ -51,11 +54,17 @@ public sealed class LayoutDialog : GlassForm
     private readonly GlassToggle _tgAutoVolume = new();
     private readonly GlassToggle _tgKeepOne = new();
     private readonly GlassToggle _tgSequential = new();
+    private readonly GlassToggle _tgAutoArrange = new();
+    private readonly Label _lblAutoArrange = new();
 
     private readonly GlassButton _btnMonitor = new();
     private readonly GlassButton _btnSavePreset = new();
     private readonly GlassButton _btnApplyPreset = new();
     private readonly GlassButton _btnDeletePreset = new();
+    private readonly GlassButton _btnPresetUp = new();
+    private readonly GlassButton _btnPresetDown = new();
+    private readonly GlassButton _btnPresetRename = new();
+    private readonly GlassButton _btnPresetCopy = new();
 
     private readonly GlassButton _btnReset = new();
     private readonly GlassButton _btnCancel = new();
@@ -69,12 +78,13 @@ public sealed class LayoutDialog : GlassForm
     public WindowLayoutSettings? Result { get; private set; }
     public bool ApplyNow { get; private set; }
 
-    public LayoutDialog(WindowLayoutSettings current)
+    public LayoutDialog(WindowLayoutSettings current, int previewCount = 2)
     {
         _origin = current.Clone();
         _monitors = WindowManager.GetMonitors();
         _monitorIndex = Math.Clamp(_origin.MonitorIndex, 0, Math.Max(0, _monitors.Count - 1));
         _presets = _origin.Presets.Select(p => p.Clone()).ToList();
+        _previewCount = Math.Clamp(previewCount, 1, 32);
 
         TitleText = "窗口布局";
         ShowMinimizeButton = false;
@@ -114,6 +124,7 @@ public sealed class LayoutDialog : GlassForm
         _cardPreset.Radius = 14;
 
         Style(_lblGridTitle, "网格排列", Theme.FontTitle, Theme.TextPrimary);
+        Style(_lblAutoArrange, "启动后自动排列", Theme.FontSmall, Theme.TextSecondary);
         Style(_lblLookTitle, "窗口外观与声音", Theme.FontTitle, Theme.TextPrimary);
         Style(_lblPresetTitle, "布局方案", Theme.FontTitle, Theme.TextPrimary);
 
@@ -133,7 +144,7 @@ public sealed class LayoutDialog : GlassForm
         Style(_lblLookHint, "自动音量：失焦窗口降到背景音量；只保留一个声音：其余窗口静音。", Theme.FontSmall, Theme.TextMuted);
         Style(_lblPct3, "%", Theme.FontSmall, Theme.TextMuted);
 
-        Style(_lblPresetHint, "点选方案后应用或删除；填写名称并点「保存为方案」可把当前设置存成方案", Theme.FontSmall, Theme.TextMuted);
+        Style(_lblPresetHint, "点选方案后应用/重命名/复制/上移下移/删除；「保存为方案」保存当前设置", Theme.FontSmall, Theme.TextMuted);
 
         _inCols.Placeholder = "0 自动";
         _inGap.Placeholder = "0";
@@ -169,6 +180,19 @@ public sealed class LayoutDialog : GlassForm
         SetupButton(_btnApplyPreset, GlassButton.Kind.Soft, () => ApplySelectedPreset());
         _btnDeletePreset.Text = "删除";
         SetupButton(_btnDeletePreset, GlassButton.Kind.Danger, () => DeleteSelectedPreset());
+        _btnPresetUp.Text = "上移";
+        SetupButton(_btnPresetUp, GlassButton.Kind.Secondary, () => MovePreset(-1));
+        _btnPresetDown.Text = "下移";
+        SetupButton(_btnPresetDown, GlassButton.Kind.Secondary, () => MovePreset(1));
+        _btnPresetRename.Text = "重命名";
+        SetupButton(_btnPresetRename, GlassButton.Kind.Secondary, () => RenamePreset());
+        _btnPresetCopy.Text = "复制";
+        SetupButton(_btnPresetCopy, GlassButton.Kind.Secondary, () => CopyPreset());
+
+        // 网格输入变化时实时刷新排列预览
+        _inCols.ValueChanged += (_, _) => UpdatePreview();
+        _inGap.ValueChanged += (_, _) => UpdatePreview();
+        _inMargin.ValueChanged += (_, _) => UpdatePreview();
 
         _btnReset.Text = "恢复默认";
         SetupButton(_btnReset, GlassButton.Kind.Ghost, () => ResetDefaults());
@@ -187,8 +211,9 @@ public sealed class LayoutDialog : GlassForm
 
         _cardGrid.Controls.AddRange(new Control[]
         {
-            _lblGridTitle, _lblCols, _inCols, _lblGap, _inGap, _lblMargin, _inMargin,
-            _lblMonitor, _btnMonitor, _lblGridHint
+            _lblGridTitle, _lblAutoArrange, _tgAutoArrange,
+            _lblCols, _inCols, _lblGap, _inGap, _lblMargin, _inMargin,
+            _lblMonitor, _btnMonitor, _lblGridHint, _preview
         });
         _cardLook.Controls.AddRange(new Control[]
         {
@@ -198,7 +223,8 @@ public sealed class LayoutDialog : GlassForm
         });
         _cardPreset.Controls.AddRange(new Control[]
         {
-            _lblPresetTitle, _lblPresetHint, _list, _inPresetName, _btnSavePreset, _btnApplyPreset, _btnDeletePreset
+            _lblPresetTitle, _lblPresetHint, _list, _inPresetName, _btnSavePreset,
+            _btnPresetUp, _btnPresetDown, _btnPresetRename, _btnPresetCopy, _btnApplyPreset, _btnDeletePreset
         });
 
         Controls.AddRange(new Control[] { _cardGrid, _cardLook, _cardPreset, _btnReset, _btnCancel, _btnSave, _btnSaveApply });
@@ -236,6 +262,7 @@ public sealed class LayoutDialog : GlassForm
         _tgAutoVolume.Checked = s.AutoVolume;
         _tgKeepOne.Checked = s.KeepOneSound;
         _tgSequential.Checked = s.SequentialLaunch;
+        _tgAutoArrange.Checked = s.AutoArrange;
         _inPresetName.Text = _presets.Count > 0 ? _presets[0].Name : "";
         _list.SelectedIndex = _presets.Count > 0 ? 0 : -1;
         UpdateMonitorText();
@@ -257,16 +284,17 @@ public sealed class LayoutDialog : GlassForm
         }
         _monitorIndex = (_monitorIndex + 1) % _monitors.Count;
         UpdateMonitorText();
+        UpdatePreview();
     }
 
     // ============================== 布局 ==============================
 
     private int PreferredHeight()
     {
-        _gridH = S(138);
+        _gridH = S(224);
         _lookH = S(292);
         _btnH = S(38);
-        int presetPreferred = S(232);
+        int presetPreferred = S(276);
         return TitleBarHeight + S(10) + _gridH + S(12) + _lookH + S(12) + presetPreferred +
                S(14) + _btnH + S(18);
     }
@@ -332,7 +360,8 @@ public sealed class LayoutDialog : GlassForm
         int innerW = _cardGrid.Width - p * 2;
         int y = S(14);
         int titleH = SizeOf(_lblGridTitle).Height;
-        _lblGridTitle.SetBounds(p, y, innerW, titleH);
+        _lblGridTitle.SetBounds(p, y, innerW - S(170), titleH);
+        LayoutPairEnd(_lblAutoArrange, _tgAutoArrange, p + innerW, y + (titleH - S(26)) / 2, S(26));
         y += titleH + S(8);
 
         int lblH = SizeOf(_lblCols).Height;
@@ -357,7 +386,11 @@ public sealed class LayoutDialog : GlassForm
         _btnMonitor.SetBounds(x, y + lblH + S(3), monW, inputH);
 
         y += lblH + S(3) + inputH + S(8);
-        _lblGridHint.SetBounds(p, y, innerW, Math.Max(S(16), SizeOf(_lblGridHint).Height));
+        int hintH = Math.Max(S(16), SizeOf(_lblGridHint).Height);
+        _lblGridHint.SetBounds(p, y, innerW, hintH);
+        y += hintH + S(4);
+        _preview.SetBounds(p, y, innerW, Math.Max(S(44), _gridH - y - S(12)));
+        UpdatePreview();
     }
 
     private void LayoutLookCard()
@@ -417,19 +450,26 @@ public sealed class LayoutDialog : GlassForm
         y += titleH + S(8);
 
         int rowH = S(34);
-        int listH = Math.Max(S(44), _cardPreset.Height - y - S(8) - rowH - S(12));
+        int footer = S(8) + rowH + S(6) + rowH + S(12);
+        int listH = Math.Max(S(44), _cardPreset.Height - y - footer);
         _list.SetBounds(p, y, innerW, listH);
         y += listH + S(8);
 
+        // 第一行：方案名称 + 保存为方案
         int wSave = FitWidth(_btnSavePreset);
-        int wApply = FitWidth(_btnApplyPreset);
-        int wDel = FitWidth(_btnDeletePreset);
-        int nameW = innerW - wSave - wApply - wDel - S(8) * 3;
-        _inPresetName.SetBounds(p, y, Math.Max(S(60), nameW), rowH);
-        int x = p + Math.Max(S(60), nameW) + S(8);
-        _btnSavePreset.SetBounds(x, y, wSave, rowH); x += wSave + S(8);
-        _btnApplyPreset.SetBounds(x, y, wApply, rowH); x += wApply + S(8);
-        _btnDeletePreset.SetBounds(x, y, wDel, rowH);
+        int nameW = Math.Max(S(60), innerW - wSave - S(8));
+        _inPresetName.SetBounds(p, y, nameW, rowH);
+        _btnSavePreset.SetBounds(p + nameW + S(8), y, wSave, rowH);
+        y += rowH + S(6);
+
+        // 第二行：上移 / 下移 / 重命名 / 复制 / 应用 / 删除
+        int x = p;
+        foreach (var btn in new[] { _btnPresetUp, _btnPresetDown, _btnPresetRename, _btnPresetCopy, _btnApplyPreset, _btnDeletePreset })
+        {
+            int bw = FitWidth(btn);
+            btn.SetBounds(x, y, bw, rowH);
+            x += bw + S(6);
+        }
     }
 
     private void LayoutPairStart(Label lbl, GlassToggle tg, int left, int y, int pairH)
@@ -476,8 +516,20 @@ public sealed class LayoutDialog : GlassForm
         _tgAutoVolume.Checked = def.AutoVolume;
         _tgKeepOne.Checked = def.KeepOneSound;
         _tgSequential.Checked = def.SequentialLaunch;
+        _tgAutoArrange.Checked = def.AutoArrange;
         _monitorIndex = 0;
         UpdateMonitorText();
+        UpdatePreview();
+    }
+
+    private void UpdatePreview()
+    {
+        if (_preview is null) return;
+        int cols = int.TryParse(_inCols.Text.Trim(), out int c) ? c : 0;
+        int gap = int.TryParse(_inGap.Text.Trim(), out int g) ? g : 0;
+        int margin = int.TryParse(_inMargin.Text.Trim(), out int m) ? m : 0;
+        _preview.Update(_previewCount, Math.Clamp(cols, 0, 8), Math.Clamp(gap, 0, 400),
+                        Math.Clamp(margin, 0, 400), _origin.FixedRatio);
     }
 
     private bool Validate(out WindowLayoutSettings result)
@@ -503,6 +555,7 @@ public sealed class LayoutDialog : GlassForm
         result.AutoVolume = _tgAutoVolume.Checked;
         result.KeepOneSound = _tgKeepOne.Checked;
         result.SequentialLaunch = _tgSequential.Checked;
+        result.AutoArrange = _tgAutoArrange.Checked;
         result.Presets = _presets.Select(pp => pp.Clone()).ToList();
         result.Normalize();
         return true;
@@ -594,6 +647,73 @@ public sealed class LayoutDialog : GlassForm
         _inBgVolume.Text = p.BackgroundVolume.ToString();
         _tgAutoVolume.Checked = p.AutoVolume;
         _tgKeepOne.Checked = p.KeepOneSound;
+        UpdatePreview();
+    }
+
+    private void MovePreset(int delta)
+    {
+        int idx = _list.SelectedIndex;
+        int target = idx + delta;
+        if (idx < 0 || target < 0 || target >= _presets.Count) return;
+        (_presets[idx], _presets[target]) = (_presets[target], _presets[idx]);
+        _list.SetItems(_presets);
+        _list.SelectedIndex = target;
+        _inPresetName.Text = _presets[target].Name;
+    }
+
+    private void RenamePreset()
+    {
+        var sel = _list.Selected;
+        if (sel is null)
+        {
+            MessageBox.Show(this, "请先在列表里选中一个方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        string name = _inPresetName.Text.Trim();
+        if (name.Length == 0)
+        {
+            MessageBox.Show(this, "请先在方案名称输入框里填写新的名字。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            _inPresetName.Inner.Focus();
+            return;
+        }
+        if (name.Length > 24) name = name[..24];
+        int idx = _list.SelectedIndex;
+        if (_presets.Where((p, i) => i != idx).Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            MessageBox.Show(this, "已经有同名方案了，请换一个名字。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        _presets[idx].Name = name;
+        _list.SetItems(_presets);
+        _list.SelectedIndex = idx;
+        _inPresetName.Text = name;
+    }
+
+    private void CopyPreset()
+    {
+        var sel = _list.Selected;
+        if (sel is null)
+        {
+            MessageBox.Show(this, "请先在列表里选中一个方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (_presets.Count >= 20)
+        {
+            MessageBox.Show(this, "最多保存 20 个方案，请先删除不用的方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        string baseName = sel.Name + " 副本";
+        string name = baseName;
+        int n = 2;
+        while (_presets.Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
+            name = $"{baseName} {n++}";
+        var copy = sel.Clone();
+        copy.Name = name;
+        int idx = _list.SelectedIndex + 1;
+        _presets.Insert(idx, copy);
+        _list.SetItems(_presets);
+        _list.SelectedIndex = idx;
+        _inPresetName.Text = name;
     }
 
     private void DeleteSelectedPreset()
@@ -771,6 +891,110 @@ internal sealed class PresetList : Control
             using var sp = Theme.RoundRect(new RectangleF(Width - 8, thumbY, 4, thumbH), 2);
             using var sb = new SolidBrush(Color.FromArgb(64, 152, 161, 173));
             g.FillPath(sb, sp);
+        }
+    }
+}
+
+/// <summary>
+/// 排列预览：按当前列数/间距/留白/固定比例，在一块 16:10 的小屏示意区里画出网格块。
+/// 只用于直观确认参数效果，不做拖动编辑。
+/// </summary>
+internal sealed class LayoutPreview : Control
+{
+    private const int RefW = 2560;
+    private const int RefH = 1440;
+
+    private int _count = 2;
+    private int _columns;
+    private int _gap;
+    private int _margin;
+    private string _ratio = "";
+
+    public LayoutPreview()
+    {
+        SetStyle(ControlStyles.SupportsTransparentBackColor |
+                 ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.ResizeRedraw, true);
+        BackColor = Color.Transparent;
+    }
+
+    public void Update(int count, int columns, int gap, int margin, string? fixedRatio)
+    {
+        _count = Math.Max(1, count);
+        _columns = columns;
+        _gap = gap;
+        _margin = margin;
+        _ratio = fixedRatio ?? "";
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        var outer = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
+        if (outer.Width < 8 || outer.Height < 8) return;
+        using (var bg = Theme.RoundRect(outer, 10f))
+        using (var b = new SolidBrush(Theme.InsetFill))
+            g.FillPath(b, bg);
+        using (var edge = Theme.RoundRect(outer, 10f))
+        using (var pen = new Pen(Theme.CardBorder, 1f))
+            g.DrawPath(pen, edge);
+
+        // 16:10 的示意屏幕，四周留一点空
+        int pad = 8;
+        int availW = Math.Max(1, Width - pad * 2);
+        int availH = Math.Max(1, Height - pad * 2);
+        int sw = availW;
+        int sh = (int)Math.Round(sw * RefH / (double)RefW);
+        if (sh > availH)
+        {
+            sh = availH;
+            sw = (int)Math.Round(sh * RefW / (double)RefH);
+        }
+        if (sw < 20 || sh < 10) return;
+        var screen = new Rectangle((Width - sw) / 2, (Height - sh) / 2, sw, sh);
+
+        using (var sp = Theme.RoundRect(screen, 4f))
+        using (var sb = new SolidBrush(Color.FromArgb(255, 255, 255)))
+            g.FillPath(sb, sp);
+        using (var sp = Theme.RoundRect(screen, 4f))
+        using (var pen = new Pen(Theme.FieldBorder, 1f))
+            g.DrawPath(pen, sp);
+
+        // 参考坐标系里切网格，再等比缩到示意屏幕内
+        var refArea = new Rectangle(0, 0, RefW, RefH);
+        var rects = WindowPlanner.Grid(refArea, _count, _columns, _gap, _margin);
+        double ratio = WindowPlanner.ParseRatio(_ratio) ?? 0;
+        double sx = sw / (double)RefW;
+        double sy = sh / (double)RefH;
+
+        for (int i = 0; i < rects.Length; i++)
+        {
+            var r = rects[i];
+            if (ratio > 0) r = WindowPlanner.FitRatio(r, ratio);
+            var block = new RectangleF(
+                screen.X + (float)(r.X * sx),
+                screen.Y + (float)(r.Y * sy),
+                Math.Max(2f, (float)(r.Width * sx)),
+                Math.Max(2f, (float)(r.Height * sy)));
+
+            using (var path = Theme.RoundRect(block, 3f))
+            using (var fill = new SolidBrush(Color.FromArgb(235, 243, 255)))
+                g.FillPath(fill, path);
+            using (var path = Theme.RoundRect(block, 3f))
+            using (var pen = new Pen(Theme.AccentLine, 1f))
+                g.DrawPath(pen, path);
+
+            if (block.Width >= 16 && block.Height >= 12)
+            {
+                Theme.DrawText(g, (i + 1).ToString(), Theme.FontSmall, Theme.Accent,
+                    new Rectangle((int)block.X, (int)block.Y, (int)block.Width, (int)block.Height),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
         }
     }
 }

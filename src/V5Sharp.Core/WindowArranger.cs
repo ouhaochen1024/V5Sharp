@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing;
 
 namespace V5Sharp.Core;
 
@@ -12,6 +13,13 @@ public sealed class LayoutTarget
     public string ExeStem { get; init; } = "";
 }
 
+/// <summary>排列后记录下来的窗口位置（锁定窗口大小/位置用）</summary>
+public sealed class WindowLockTarget
+{
+    public int Ordinal { get; init; }
+    public Rectangle Rect { get; init; }
+}
+
 /// <summary>一次排列的结果</summary>
 public sealed class ArrangeReport
 {
@@ -21,6 +29,8 @@ public sealed class ArrangeReport
     public List<int> SkippedOrdinals { get; } = new();
     /// <summary>适合写进运行日志的说明</summary>
     public List<string> Notes { get; } = new();
+    /// <summary>每个已排列窗口目标可见矩形（锁定大小/位置时用于还原）</summary>
+    public List<WindowLockTarget> Locks { get; } = new();
 }
 
 /// <summary>
@@ -136,17 +146,21 @@ public static class WindowArranger
             return report;
         }
 
-        // 3) 计算网格
+        // 3) 计算网格（固定宽高比时，每个窗口在格子里按比例居中）
         var monitor = WindowManager.GetMonitor(s.MonitorIndex);
-        var rects = WindowPlanner.Grid(monitor.WorkArea, ready.Count, s.Columns, s.Gap, s.Margin);
+        var cells = WindowPlanner.Grid(monitor.WorkArea, ready.Count, s.Columns, s.Gap, s.Margin);
+        double? ratio = WindowPlanner.ParseRatio(s.FixedRatio);
         int cols = WindowPlanner.ResolveColumns(ready.Count, s.Columns);
-        report.Notes.Add($"按 {cols} 列 × {(ready.Count + cols - 1) / cols} 行排列 {ready.Count} 个窗口（{monitor.Describe()}）");
+        report.Notes.Add($"按 {cols} 列 × {(ready.Count + cols - 1) / cols} 行排列 {ready.Count} 个窗口（{monitor.Describe()}）" +
+                         (ratio is null ? "" : $"，固定比例 {s.FixedRatio}"));
 
-        // 4) 逐个设置标题 / 不透明度并摆放
+        // 4) 逐个设置标题 / 不透明度 / 伪装图标并摆放
         for (int i = 0; i < ready.Count; i++)
         {
             var (t, hwnd) = ready[i];
-            var rect = rects[i];
+            // 格子可能占满整屏：先按屏幕分辨率收成合适的默认窗口大小并居中，再套固定比例
+            var rect = WindowPlanner.CapToDefaultWindow(cells[i], monitor.WorkArea);
+            if (ratio is double r) rect = WindowPlanner.FitRatio(rect, r);
             var steps = new List<string>();
 
             string title = WindowPlanner.FormatTitle(s.TitleTemplate, t.ExeStem, t.Ordinal);
@@ -162,10 +176,17 @@ public static class WindowArranger
                 steps.Add(ok ? $"不透明度 {s.Opacity}%" : $"不透明度设置失败（{s.Opacity}%）");
             }
 
+            if (s.Disguise)
+            {
+                bool ok = WindowManager.SetWindowIcon(hwnd, s.DisguiseIcon, out string iconErr);
+                steps.Add(ok ? "伪装图标" : $"伪装图标失败（{iconErr}）");
+            }
+
             bool moved = WindowManager.MoveVisible(hwnd, rect);
             if (moved)
             {
                 report.Arranged++;
+                report.Locks.Add(new WindowLockTarget { Ordinal = t.Ordinal, Rect = rect });
                 steps.Add($"位置 ({rect.X},{rect.Y}) 尺寸 {rect.Width}×{rect.Height}");
             }
             else

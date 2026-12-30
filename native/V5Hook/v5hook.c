@@ -470,15 +470,78 @@ static BOOL V5StrongExplicit(const WCHAR* dos)
  *   2) 只匹配环境变量 V5AcctReal* 给出的真实用户目录前缀，且要求前缀后面是 \ 或结尾；
  *   3) 更具体的前缀优先（Roaming/Local/LocalLow/Documents 先于整个用户目录）；
  *   4) 目标路径不在 V5AcctRoot 下则不改写（防递归）。
- * 配置由宿主通过环境变量下发：V5Acct=1、V5AcctRoot、V5AcctMask（位掩码）以及各真实前缀。
+ * 配置由宿主通过环境变量下发：V5Acct=1、V5AcctRoot、V5AcctMask（位掩码）以及各真实前缀；
+ * V5AcctExtra 可追加 "源路径=>槽位内相对路径;..." 的额外映射（阴阳师游戏 Documents 下的账号配置）。
  */
-#define V5_ACCT_MAX_MAP 5
+#define V5_ACCT_MAX_MAP 24
+#define V5_ACCT_DST_MAX 96
 static volatile LONG g_acct = 0;
 static WCHAR  g_acctRoot[400];
 static WCHAR  g_acctSrc[V5_ACCT_MAX_MAP][MAX_PATH];
-static WCHAR  g_acctDst[V5_ACCT_MAX_MAP][24];
+static WCHAR  g_acctDst[V5_ACCT_MAX_MAP][V5_ACCT_DST_MAX];
 static int    g_acctSrcLen[V5_ACCT_MAX_MAP];
 static int    g_acctMapCount = 0;
+/* 直接读进全局数组，避免在栈上放大缓冲区触发 __chkstk */
+static WCHAR  g_acctExtraBuf[2048];
+
+/* 追加一条"源前缀 -> 槽位内相对路径"映射（源路径与目标都是显式给出、带长度） */
+static int V5AcctAddMapRaw(const WCHAR* src, int srcLen, const WCHAR* dst, int dstLen)
+{
+    int i;
+    volatile WCHAR* d;
+
+    if (srcLen < 4 || srcLen >= MAX_PATH || dstLen <= 0 || dstLen >= V5_ACCT_DST_MAX) return 0;
+    if (g_acctMapCount >= V5_ACCT_MAX_MAP) return 0;
+
+    d = g_acctSrc[g_acctMapCount];
+    for (i = 0; i < srcLen; i++) d[i] = src[i];
+    d[srcLen] = 0;
+    g_acctSrcLen[g_acctMapCount] = srcLen;
+
+    d = g_acctDst[g_acctMapCount];
+    for (i = 0; i < dstLen; i++) d[i] = dst[i];
+    d[dstLen] = 0;
+
+    g_acctMapCount++;
+    return 1;
+}
+
+/* 额外映射：V5AcctExtra = "源绝对路径=>槽位内相对路径;..."
+ * 用于游戏 Documents 下按账号隔离的配置文件（阴阳师 clientconfig、userdata 等）；
+ * 这些映射先于标准用户目录入表，命中时优先按更具体的路径改写。 */
+static void V5AcctLoadExtra(void)
+{
+    DWORD n = GetEnvironmentVariableW(L"V5AcctExtra", g_acctExtraBuf, 2048);
+    WCHAR* p;
+    if (n == 0 || n >= 2048) return;
+
+    p = g_acctExtraBuf;
+    while (*p && g_acctMapCount < V5_ACCT_MAX_MAP)
+    {
+        WCHAR* seg = p;
+        int segLen, arrow = -1, i, srcLen, dstLen, dstOff;
+
+        while (*p && *p != L';') p++;
+        segLen = (int)(p - seg);
+        for (i = 0; i + 1 < segLen; i++)
+        {
+            if (seg[i] == L'=' && seg[i + 1] == L'>') { arrow = i; break; }
+        }
+        if (arrow > 3 && arrow + 2 < segLen)
+        {
+            srcLen = arrow;
+            while (srcLen > 3 && (seg[srcLen - 1] == L'\\' || seg[srcLen - 1] == L'/')) srcLen--;
+            dstLen = segLen - arrow - 2;
+            dstOff = arrow + 2;
+            for (i = 0; i < dstLen; i++)
+            {
+                if (seg[dstOff + i] == L'/') seg[dstOff + i] = L'\\';
+            }
+            V5AcctAddMapRaw(seg, srcLen, seg + dstOff, dstLen);
+        }
+        if (*p == L';') p++;
+    }
+}
 
 static int V5AcctAddMap(const WCHAR* srcEnvName, const WCHAR* dstName)
 {
@@ -496,7 +559,7 @@ static int V5AcctAddMap(const WCHAR* srcEnvName, const WCHAR* dstName)
         volatile WCHAR* d = g_acctSrc[g_acctMapCount];
         for (i = 0; i <= len; i++) d[i] = tmp[i];
     }
-    lstrcpynW(g_acctDst[g_acctMapCount], dstName, 24);
+    lstrcpynW(g_acctDst[g_acctMapCount], dstName, V5_ACCT_DST_MAX);
     g_acctSrcLen[g_acctMapCount] = len;
     g_acctMapCount++;
     return 1;
@@ -506,10 +569,23 @@ static int V5AcctAddMap(const WCHAR* srcEnvName, const WCHAR* dstName)
 static BOOL V5AcctRewrite(const V5_OA* oa, WCHAR* buf, SIZE_T cch, V5_OA* outOA, V5_US* outUS)
 {
     WCHAR dos[MAX_PATH];
+    WCHAR rel[MAX_PATH];
     int dosLen, i;
 
     if (!g_acct || !oa || !oa->ObjectName || oa->ObjectName->Length == 0) return FALSE;
-    if (!V5NtPathToDos(oa->ObjectName, dos, MAX_PATH)) return FALSE;
+    if (!V5NtPathToDos(oa->ObjectName, dos, MAX_PATH))
+    {
+        /* 相对路径（例如 CreateFileW("Documents\\userdata\\x")）：按当前目录展开后再匹配。
+         * 32 位下 Win32 可能把相对名直接交给 NtCreateFile，不做这一步就会漏掉重定向。 */
+        int relLen = oa->ObjectName->Length / sizeof(WCHAR);
+        DWORD fullLen;
+        if (relLen <= 0 || relLen >= MAX_PATH) return FALSE;
+        if (oa->ObjectName->Buffer[0] == L'\\') return FALSE;   /* 其它设备/系统路径不碰 */
+        for (i = 0; i < relLen; i++) rel[i] = oa->ObjectName->Buffer[i];
+        rel[relLen] = 0;
+        fullLen = GetFullPathNameW(rel, MAX_PATH, dos, NULL);
+        if (fullLen == 0 || fullLen >= MAX_PATH) return FALSE;
+    }
     dosLen = (int)lstrlenW(dos);
 
     for (i = 0; i < g_acctMapCount; i++)
@@ -542,9 +618,10 @@ static BOOL V5AcctRewrite(const V5_OA* oa, WCHAR* buf, SIZE_T cch, V5_OA* outOA,
         outUS->Length        = (USHORT)((p - buf) * sizeof(WCHAR));
         outUS->MaximumLength = (USHORT)(outUS->Length + sizeof(WCHAR));
         outUS->Buffer        = buf;
-        /* 逐字段拷贝，不用 *outOA = *oa：结构体赋值会引入 CRT 的 memcpy */
+        /* 逐字段拷贝，不用 *outOA = *oa：结构体赋值会引入 CRT 的 memcpy。
+         * 改写后的对象名是完整 NT 路径，RootDirectory 必须清掉（相对路径打开时它非空）。 */
         outOA->Length                   = oa->Length;
-        outOA->RootDirectory            = oa->RootDirectory;
+        outOA->RootDirectory            = NULL;
         outOA->ObjectName               = outUS;
         outOA->Attributes               = oa->Attributes;
         outOA->SecurityDescriptor       = oa->SecurityDescriptor;
@@ -1277,6 +1354,9 @@ static void V5Init(void)
             rootLen = (int)lstrlenW(g_acctRoot);
             while (rootLen > 3 && (g_acctRoot[rootLen - 1] == L'\\' || g_acctRoot[rootLen - 1] == L'/'))
                 g_acctRoot[--rootLen] = 0;
+
+            /* 额外映射（游戏 Documents 配置）先入表：路径更具体，命中时优先于整个用户目录 */
+            V5AcctLoadExtra();
 
             /* 更具体的前缀先入表：Roaming/Local/LocalLow/Documents 必须先于整个用户目录 */
             if (mask & 1)  V5AcctAddMap(L"V5AcctRealRoaming",  L"Roaming");

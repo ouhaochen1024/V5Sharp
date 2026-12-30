@@ -25,6 +25,7 @@ public sealed class AccountDialog : GlassForm
     private readonly Label _lblToggleDocs = new();
     private readonly Label _lblToggleProfile = new();
     private readonly Label _lblToggleTemp = new();
+    private readonly Label _lblToggleGameData = new();
     private readonly Label _lblScopeHint = new();
 
     private readonly Label _lblSeedTitle = new();
@@ -48,6 +49,7 @@ public sealed class AccountDialog : GlassForm
     private readonly GlassToggle _tgDocs = new();
     private readonly GlassToggle _tgProfile = new();
     private readonly GlassToggle _tgTemp = new();
+    private readonly GlassToggle _tgGameData = new();
     private readonly GlassToggle _tgSeed = new();
 
     private readonly GlassButton _btnBrowseRoot = new();
@@ -113,6 +115,7 @@ public sealed class AccountDialog : GlassForm
         Style(_lblToggleDocs, "我的文档 Documents", Theme.FontSmall, Theme.TextSecondary);
         Style(_lblToggleProfile, "整个用户目录", Theme.FontSmall, Theme.TextSecondary);
         Style(_lblToggleTemp, "临时目录 TEMP", Theme.FontSmall, Theme.TextSecondary);
+        Style(_lblToggleGameData, "游戏数据（阴阳师 Documents）", Theme.FontSmall, Theme.TextSecondary);
         Style(_lblScopeHint, "重定向由注入模块在文件层完成：程序即使用系统 API 读真实用户目录，读写也会落到账号目录。", Theme.FontSmall, Theme.TextMuted);
 
         Style(_lblSeedTitle, "首次创建与附加环境变量", Theme.FontTitle, Theme.TextPrimary);
@@ -149,6 +152,7 @@ public sealed class AccountDialog : GlassForm
             _lblToggleRoaming, _tgRoaming, _lblToggleLocal, _tgLocal,
             _lblToggleLocalLow, _tgLocalLow, _lblToggleDocs, _tgDocs,
             _lblToggleProfile, _tgProfile, _lblToggleTemp, _tgTemp,
+            _lblToggleGameData, _tgGameData,
             _lblScopeHint
         });
         _cardSeed.Controls.AddRange(new Control[]
@@ -192,6 +196,7 @@ public sealed class AccountDialog : GlassForm
         _tgDocs.Checked = _work.RedirectDocuments;
         _tgProfile.Checked = _work.RedirectUserProfile;
         _tgTemp.Checked = _work.RedirectTemp;
+        _tgGameData.Checked = _work.IsolateGameData;
         _tgSeed.Checked = _work.SeedOnCreate;
         _inSeedRoaming.Text = _work.SeedRoaming;
         _inSeedLocal.Text = _work.SeedLocal;
@@ -271,7 +276,7 @@ public sealed class AccountDialog : GlassForm
 
     private int PreferredHeight()
     {
-        _scopeH = S(268);
+        _scopeH = S(300);
         _seedH = S(232);
         _btnH = S(38);
         int slotsPreferred = S(190);
@@ -362,6 +367,8 @@ public sealed class AccountDialog : GlassForm
         y += rowStep;
         LayoutPairStart(_lblToggleProfile, _tgProfile, p, y, pairH);
         LayoutPairStart(_lblToggleTemp, _tgTemp, p + colW + colGap, y, pairH);
+        y += rowStep;
+        LayoutPairStart(_lblToggleGameData, _tgGameData, p, y, pairH);
         y += rowStep + S(2);
 
         _lblScopeHint.SetBounds(p, y, innerW, Math.Max(S(16), SizeOf(_lblScopeHint).Height));
@@ -459,6 +466,7 @@ public sealed class AccountDialog : GlassForm
         s.SeedRoaming = _inSeedRoaming.Text.Trim();
         s.SeedLocal = _inSeedLocal.Text.Trim();
         s.ExtraEnv = _inExtraEnv.Text.Trim();
+        s.IsolateGameData = _tgGameData.Checked;
         if (normalized) s.Normalize();
         return s;
     }

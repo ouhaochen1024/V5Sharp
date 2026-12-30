@@ -216,6 +216,232 @@ internal static class SelfTest
             try { Directory.Delete(acctRoot, true); } catch { /* 忽略 */ }
         }
 
+        // ---- 固定宽高比 ----
+        Check(WindowPlanner.ParseRatio("16:9") is double r169 && Math.Abs(r169 - 16.0 / 9) < 1e-6, "解析 16:9 比例");
+        Check(WindowPlanner.ParseRatio("16：10") is not null && WindowPlanner.ParseRatio("4x3") is not null, "比例支持全角冒号与 x");
+        Check(WindowPlanner.ParseRatio("0:9") is null && WindowPlanner.ParseRatio("abc") is null &&
+              WindowPlanner.ParseRatio("10:1") is null, "非法/超范围比例返回 null");
+        Eq(WindowPlanner.NormalizeRatio(" 16 : 9 "), "16:9", "规范化比例文本");
+        Eq(WindowPlanner.NormalizeRatio("bad"), "", "非法比例规范化为空");
+        var fit169 = WindowPlanner.FitRatio(new Rectangle(0, 0, 1000, 800), 16.0 / 9);
+        Check(fit169.Width == 1000 && fit169.Height == 562 && fit169.X == 0 && fit169.Y == 119, "FitRatio 按宽度贴合且居中");
+        var fitSmall = WindowPlanner.FitRatio(new Rectangle(10, 20, 300, 100), 16.0 / 9);
+        Check(fitSmall.Height == 100 && fitSmall.Width == 178 && fitSmall.X == 71 && fitSmall.Y == 20, "FitRatio 高度受限时贴合高度并居中");
+        Eq(WindowPlanner.FitRatio(new Rectangle(0, 0, 100, 100), 0), new Rectangle(0, 0, 100, 100), "无效比例不改动格子");
+
+        // ---- 默认窗口大小上限：窗口少时不被网格撑满整屏 ----
+        var wa1440 = new Rectangle(0, 0, 2560, 1380);
+        var cell1 = WindowPlanner.Grid(wa1440, 1, 0, 8, 8)[0];
+        var capped1 = WindowPlanner.CapToDefaultWindow(cell1, wa1440);
+        Eq(capped1, new Rectangle(640, 310, 1280, 759), "单窗口默认大小上限：宽度 50%、高度 55% 并居中");
+        Eq(WindowPlanner.FitRatio(capped1, 16.0 / 9), new Rectangle(640, 329, 1280, 720), "单窗口 16:9 默认 1280×720 居中");
+        var cell2 = WindowPlanner.Grid(wa1440, 2, 0, 8, 8);
+        var capped2 = WindowPlanner.CapToDefaultWindow(cell2[0], wa1440);
+        Eq(WindowPlanner.FitRatio(capped2, 16.0 / 9), new Rectangle(8, 333, 1268, 713), "双窗口 16:9 保持并排铺满宽度");
+        Eq(WindowPlanner.CapToDefaultWindow(new Rectangle(0, 0, 600, 300), new Rectangle(0, 0, 1920, 1080)),
+           new Rectangle(0, 0, 600, 300), "小于上限的格子保持原样");
+        Eq(WindowPlanner.CapToDefaultWindow(new Rectangle(0, 0, 0, 0), wa1440), new Rectangle(0, 0, 0, 0),
+           "空格子不做处理");
+
+        // ---- 复位快捷键 ----
+        Check(HotkeyParser.TryParse("Ctrl+Alt+R", out uint hm, out uint hk) &&
+              hm == (HotkeyParser.MOD_CONTROL | HotkeyParser.MOD_ALT) && hk == 'R', "解析 Ctrl+Alt+R");
+        Eq(HotkeyParser.Normalize(" alt + ctrl + r "), "Ctrl+Alt+R", "快捷键规范化顺序");
+        Eq(HotkeyParser.Normalize("ctrl+shift+F12"), "Ctrl+Shift+F12", "解析 F12 功能键");
+        Check(!HotkeyParser.TryParse("Shift+A", out _, out _), "单 Shift 不能作为全局快捷键");
+        Check(!HotkeyParser.TryParse("R", out _, out _), "缺少修饰键非法");
+        Check(!HotkeyParser.TryParse("Ctrl+Alt+F13", out _, out _), "不支持 F13");
+        Eq(HotkeyParser.Compose(true, true, false, false, 'R'), "Ctrl+Alt+R", "按键组合生成文本");
+        Eq(HotkeyParser.Compose(false, false, false, false, 'R'), "", "无修饰键生成空串");
+
+        // ---- 跳过登录动画（clientconfig） ----
+        string animRoot = Path.Combine(Path.GetTempPath(), $"v5sharp_anim_test_{Environment.ProcessId}");
+        try
+        {
+            string docs = Path.Combine(animRoot, "Documents");
+            Directory.CreateDirectory(docs);
+            string animCfg = Path.Combine(docs, "clientconfig");
+            string originalJson = "{\"loginMode\":1,\"name\":\"\\u6d4b\\u8bd5\"}";
+            byte[] originalBytes = LoginAnimationPatcher.Encode(originalJson, asHex: true);
+            File.WriteAllBytes(animCfg, originalBytes);
+
+            var r1 = LoginAnimationPatcher.Apply(animRoot);
+            Check(r1.Found && r1.Changed && r1.BackedUp, "跳过登录动画：首次改写并备份");
+            var dec = LoginAnimationPatcher.Decode(File.ReadAllBytes(animCfg));
+            Check(dec is not null && dec.Value.IsHex && dec.Value.Json.Contains("\"launchVideoState\":true"),
+                  "clientconfig 仍为十六进制 JSON 且 launchVideoState=true");
+            Check(File.Exists(animCfg + ".v5sharp-orig"), "原配置已备份");
+
+            var r2 = LoginAnimationPatcher.Apply(animRoot);
+            Check(r2.AlreadySkipped && !r2.Changed, "已是关闭状态再次应用不重复改");
+
+            var rr = LoginAnimationPatcher.Restore(animRoot);
+            Check(rr.Changed && !File.Exists(animCfg + ".v5sharp-orig"), "按备份恢复并删除备份");
+            Eq(System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(animCfg)),
+               System.Text.Encoding.ASCII.GetString(originalBytes), "恢复后内容与原始一致");
+
+            LoginAnimationPatcher.Apply(animRoot);
+            File.Delete(animCfg + ".v5sharp-orig");
+            var r3 = LoginAnimationPatcher.Restore(animRoot);
+            var dec3 = LoginAnimationPatcher.Decode(File.ReadAllBytes(animCfg));
+            Check(r3.Changed && dec3 is not null && dec3.Value.Json.Contains("\"launchVideoState\":false"),
+                  "无备份恢复时把 launchVideoState 设回 false");
+
+            using (var hold = new FileStream(animCfg, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var busy = LoginAnimationPatcher.Apply(animRoot);
+                Check(busy.Busy && !busy.Changed && busy.Message.Contains("正被游戏使用"), "配置被占用时不改写并给出提示");
+            }
+
+            Check(!LoginAnimationPatcher.Apply(Path.Combine(animRoot, "nope")).Found, "找不到 clientconfig 返回未找到");
+            File.WriteAllText(animCfg, "not-json");
+            var bad = LoginAnimationPatcher.Apply(animRoot);
+            Check(bad.Found && !bad.Changed && !bad.Busy, "坏配置不改写不崩溃");
+            File.WriteAllText(animCfg, "{\"launchVideoState\":false}");
+            var plainRes = LoginAnimationPatcher.Apply(animRoot);
+            var decPlain = LoginAnimationPatcher.Decode(File.ReadAllBytes(animCfg));
+            Check(plainRes.Changed && decPlain is not null && !decPlain.Value.IsHex &&
+                  decPlain.Value.Json.Contains("\"launchVideoState\":true"), "普通 JSON 配置也能改写");
+        }
+        finally
+        {
+            try { Directory.Delete(animRoot, true); } catch { /* 忽略 */ }
+        }
+
+        // ---- 新窗口选项字段归一化 ----
+        var optCfg = new WindowLayoutSettings
+        {
+            FixedRatio = "16：9", Disguise = true, DisguiseIcon = "  C:\\x.ico ", LockWindowSize = true,
+            LockPosition = true, EcoMode = true, RecordLaunchTime = true, HighDpi = true,
+            SkipLoginAnimation = true, ResetHotkey = "alt+ctrl+r"
+        };
+        optCfg.Normalize();
+        Check(optCfg.FixedRatio == "16:9" && optCfg.DisguiseIcon == "C:\\x.ico" && optCfg.ResetHotkey == "Ctrl+Alt+R",
+              "窗口选项字段归一化");
+        var badKey = new WindowLayoutSettings { ResetHotkey = "Shift+X" };
+        badKey.Normalize();
+        Eq(badKey.ResetHotkey, "Ctrl+Alt+R", "非法快捷键退回默认");
+        var emptyKey = new WindowLayoutSettings { ResetHotkey = "" };
+        emptyKey.Normalize();
+        Eq(emptyKey.ResetHotkey, "", "快捷键留空保持禁用");
+
+        // ---- 阴阳师专区：识别 / 推荐配置 / 游戏数据隔离 ----
+        string yysRoot = Path.Combine(Path.GetTempPath(), $"v5sharp_yys_test_{Environment.ProcessId}");
+        try
+        {
+            string game = Path.Combine(yysRoot, "zmb", "yys");
+            Directory.CreateDirectory(Path.Combine(game, "bin"));
+            Directory.CreateDirectory(Path.Combine(game, "Documents", "userdata", "1001"));
+            Directory.CreateDirectory(Path.Combine(game, "res"));
+            File.WriteAllText(Path.Combine(game, "Launch.exe"), "fake");
+            File.WriteAllText(Path.Combine(game, "bin", "onmyoji.exe"), "fake");
+            File.WriteAllText(Path.Combine(game, "Documents", "userdata", "1001", "config"), "role");
+            string yysCfg = Path.Combine(game, "Documents", "clientconfig");
+            File.WriteAllBytes(yysCfg, LoginAnimationPatcher.Encode("{\"loginMode\":1}", asHex: true));
+
+            Check(OnmyojiZone.IsGameDir(game), "阴阳师游戏目录识别");
+            Check(!OnmyojiZone.IsGameDir(yysRoot), "非游戏目录不会误判");
+            Eq(OnmyojiZone.FindGameDir(Path.Combine(game, "bin", "onmyoji.exe")), game, "从 bin\\onmyoji.exe 上溯回游戏根目录");
+            Eq(OnmyojiZone.FindGameDir(Path.Combine(game, "bin")), game, "从 bin 子目录上溯回游戏根目录");
+
+            var og = OnmyojiZone.Describe(game, "测试");
+            Check(og is not null && og.HasLaunch && og.HasClient && og.HasClientConfig && og.LoginVideoSkipped == false,
+                  "Describe 读出安装信息与登录动画状态（会播放）");
+            LoginAnimationPatcher.Apply(game);
+            var og2 = OnmyojiZone.Describe(game, "测试");
+            Check(og2 is not null && og2.LoginVideoSkipped == true && og2.HasAnimBackup, "Describe 读到已跳过登录动画与备份标记");
+            Check(og!.DetailText.Contains("Launch.exe") && og.LoginStateText.Contains("播放"), "游戏信息状态文案");
+
+            // 推荐配置
+            var preset = OnmyojiZone.Build(og2!, new WindowLayoutSettings(),
+                                           new AccountEnvSettings(), new OnmyojiOptions());
+            Check(preset.ExePath == Path.Combine(game, "Launch.exe") && preset.WorkingDir == game &&
+                  preset.HideNames == "onmyoji.exe", "推荐配置填入 Launch.exe / 工作目录 / onmyoji.exe");
+            Check(preset.Layout.AutoArrange && preset.Layout.FixedRatio == "16:9" && preset.Layout.HighDpi &&
+                  preset.Layout.SkipLoginAnimation && preset.Layout.AutoVolume && preset.Layout.SequentialLaunch &&
+                  preset.Layout.TitleTemplate == "阴阳师 {index:00}" && preset.Layout.Gap == 8 && preset.Layout.Margin == 8,
+                  "推荐配置写入窗口布局项");
+            Check(preset.Layout.Presets.Any(p => p.Name == "阴阳师多开"), "推荐配置附带「阴阳师多开」布局方案");
+            Check(preset.Account.Enabled && preset.Account.IsolateGameData && preset.Account.RedirectRoaming &&
+                  preset.Account.SeedGameData, "推荐配置开启独立账号数据与游戏数据隔离");
+            Check(!preset.Layout.EcoMode && !preset.Layout.RecordLaunchTime, "省资源/记录启动时间默认不勾选");
+
+            // 账号设置由调用方直接传入（「账号与数据」页）时，套用说明里同步体现
+            var acctOn = new AccountEnvSettings { Enabled = true, IsolateGameData = true };
+            var noItems = new OnmyojiOptions
+            {
+                SkipLoginAnimation = false, FixedRatio = false, HighDpi = false, AutoArrange = false,
+                AutoVolume = false, SequentialLaunch = false, IsolateAccountData = false, TitleTemplate = false
+            };
+            var builtAcct = OnmyojiZone.Build(og2!, new WindowLayoutSettings(), acctOn, noItems);
+            Check(builtAcct.Account.Enabled && builtAcct.Account.IsolateGameData &&
+                  builtAcct.Applied.Any(x => x.Contains("独立账号环境")),
+                  "传入的账号环境设置原样保留并写入套用说明");
+            var builtNoAcct = OnmyojiZone.Build(og2!, new WindowLayoutSettings(), new AccountEnvSettings(), noItems);
+            Check(!builtNoAcct.Account.Enabled && !builtNoAcct.Applied.Any(x => x.Contains("独立账号环境")),
+                  "未启用账号环境时套用说明不含账号项");
+
+            var baseLayout = new WindowLayoutSettings { Gap = 12, Margin = 6, FixedRatio = "4:3", TitleTemplate = "原样" };
+            var none = new OnmyojiOptions
+            {
+                SkipLoginAnimation = false, FixedRatio = false, HighDpi = false, AutoArrange = false,
+                AutoVolume = false, SequentialLaunch = false, IsolateAccountData = false, TitleTemplate = false
+            };
+            var plainBuilt = OnmyojiZone.Build(og2!, baseLayout, new AccountEnvSettings(), none);
+            Check(plainBuilt.Layout.FixedRatio == "4:3" && plainBuilt.Layout.TitleTemplate == "原样" &&
+                  plainBuilt.Layout.Gap == 12 && !plainBuilt.Layout.AutoArrange && !plainBuilt.Account.Enabled,
+                  "不勾选时不改动原布局/账号设置");
+            Eq(baseLayout.Gap, 12, "Build 不修改传入的设置对象");
+
+            string yysJson = Path.Combine(yysRoot, "onmyoji.json");
+            OnmyojiStore.Save(yysJson, new OnmyojiZoneSettings { GameDir = "  " + game + "  " });
+            Eq(OnmyojiStore.Load(yysJson).GameDir, game, "阴阳师专区设置 JSON 往返");
+            Eq(OnmyojiStore.Load(yysJson + ".missing").GameDir, "", "缺配置时专区设置默认为空");
+
+            // 游戏数据隔离
+            string acctRoot2 = Path.Combine(yysRoot, "accounts");
+            var gcfg = new AccountEnvSettings { Enabled = true, RootDir = acctRoot2, IsolateGameData = true, SeedGameData = true };
+            var genv = AccountEnvironment.Prepare(gcfg, 1, 77, workDir: game);
+            Eq(genv.GameData, Path.Combine(acctRoot2, "account-01", "GameData"), "游戏数据目录指向 account-01\\GameData");
+            Eq(genv.Vars.GetValueOrDefault("V5Acct", ""), "1", "仅游戏数据隔离也下发 V5Acct=1");
+            string extra = genv.Vars.GetValueOrDefault("V5AcctExtra", "");
+            Check(extra.Contains(Path.Combine(game, "Documents", "clientconfig") + "=>GameData\\clientconfig") &&
+                  extra.Contains(Path.Combine(game, "Documents", "userdata") + "=>GameData\\userdata"),
+                  "V5AcctExtra 列出游戏配置到 GameData 的映射");
+            Check(File.Exists(Path.Combine(genv.GameData, "clientconfig")) &&
+                  File.Exists(Path.Combine(genv.GameData, "userdata", "1001", "config")),
+                  "首次创建继承现有游戏配置（含 userdata）");
+            Check(genv.Notes.Any(n => n.Contains("游戏数据")), "游戏数据继承写入说明");
+
+            File.WriteAllText(Path.Combine(genv.GameData, "clientconfig"), "slot1");
+            var genv2 = AccountEnvironment.Prepare(gcfg, 1, 78, workDir: game);
+            Eq(File.ReadAllText(Path.Combine(genv2.GameData, "clientconfig")), "slot1", "再次准备不覆盖已有游戏配置");
+            var genvSlot2 = AccountEnvironment.Prepare(gcfg, 2, 79, workDir: game);
+            Check(File.Exists(Path.Combine(genvSlot2.GameData, "clientconfig")) && genvSlot2.GameData != genv.GameData,
+                  "第二个账号独立继承游戏配置");
+
+            var missingGame = AccountEnvironment.Prepare(
+                new AccountEnvSettings { Enabled = true, RootDir = acctRoot2, IsolateGameData = true },
+                9, 1, workDir: yysRoot);
+            Check(missingGame.GameData == "" && missingGame.Notes.Any(n => n.Contains("未找到")),
+                  "工作目录没有 Documents 时跳过游戏数据隔离并说明");
+
+            // 登录动画与账号槽位联动
+            string slotCfg = Path.Combine(genv.GameData, "clientconfig");
+            File.WriteAllBytes(slotCfg, LoginAnimationPatcher.Encode("{\"loginMode\":1}", asHex: true));
+            LoginAnimationPatcher.Restore(game, gcfg);
+            var restApply = LoginAnimationPatcher.Apply(game, gcfg);
+            Check(restApply.Changed && restApply.Message.Contains("账号槽位配置"), "账号感知的跳过登录动画同步处理槽位配置");
+            Check(LoginAnimationPatcher.ReadSkippedAt(slotCfg) == true && LoginAnimationPatcher.ReadSkipped(game) == true,
+                  "主配置与槽位配置都变为已跳过");
+            var restRestore = LoginAnimationPatcher.Restore(game, gcfg);
+            Check(restRestore.Changed && LoginAnimationPatcher.ReadSkippedAt(slotCfg) != true, "账号感知的恢复同步还原槽位配置");
+        }
+        finally
+        {
+            try { Directory.Delete(yysRoot, true); } catch { /* 忽略 */ }
+        }
+
         Console.WriteLine($"--- 自检完成：PASS {_pass} / FAIL {_fail} ---");
         return _fail == 0 ? 0 : 1;
     }

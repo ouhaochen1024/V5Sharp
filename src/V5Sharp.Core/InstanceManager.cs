@@ -239,6 +239,8 @@ public sealed class InstanceManager : IDisposable
                 started.Add(inst);
                 log?.Invoke($"已启动实例 #{started.Count}  PID={inst.Pid}  组号={inst.GroupId}" +
                             (inst.AccountDir is null ? "" : $"  账号目录={inst.AccountDir}"));
+                if (opt.RecordLaunchTime)
+                    log?.Invoke($"实例 #{started.Count} 启动时间：{inst.StartTime:yyyy-MM-dd HH:mm:ss.fff}");
                 if (i < count - 1)
                 {
                     if (opt.SequentialLaunch)

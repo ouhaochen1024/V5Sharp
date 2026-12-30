@@ -9,7 +9,7 @@
  *   程序入口还没执行）、注入 V5Hook32.dll，然后脱离调试并恢复运行。
  *
  * 用法（由 V5Sharp 宿主调用，也可手工使用）：
- *   V5Inject32.exe --exe <目标路径> [--args "参数"] [--group N] [--log <日志路径>] --dll <payload 路径>
+ *   V5Inject32.exe --exe <目标路径> [--args "参数"] [--cwd 工作目录] [--group N] [--log <日志路径>] --dll <payload 路径>
  * 成功时向 stdout 输出 "PID=<进程号>" 并返回 0。
  *
  * 不依赖 CRT：只用 kernel32 / shell32 / user32。
@@ -203,7 +203,7 @@ static void Out(LPCWSTR text)
 
 int WINAPI wWinMain(HINSTANCE a, HINSTANCE b, LPWSTR c, int d)
 {
-    LPWSTR exe, args, group, dll, logPath, hideNames, strongSfx, regFilter;
+    LPWSTR exe, args, group, dll, logPath, hideNames, strongSfx, regFilter, cwd;
     WCHAR  buf[128];
     LPWSTR cmd;
     STARTUPINFOW si;
@@ -219,6 +219,7 @@ int WINAPI wWinMain(HINSTANCE a, HINSTANCE b, LPWSTR c, int d)
 
     exe  = Arg(L"--exe");
     args = Arg(L"--args");
+    cwd  = Arg(L"--cwd");
     group = Arg(L"--group");
     dll  = Arg(L"--dll");
     logPath = Arg(L"--log");
@@ -272,7 +273,7 @@ int WINAPI wWinMain(HINSTANCE a, HINSTANCE b, LPWSTR c, int d)
     ZeroMemory(&pi, sizeof(pi));
 
     if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS,
-                        NULL, NULL, &si, &pi))
+                        NULL, (cwd && *cwd) ? cwd : NULL, &si, &pi))
     {
         wsprintfW(buf, L"ERR CreateProcess=%u", GetLastError());
         Report(buf); Out(buf);

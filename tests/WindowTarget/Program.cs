@@ -5,6 +5,7 @@
  *   WindowTarget.exe [--title 标题] [--width 800] [--height 600] [--x 0 --y 0]
  *                    [--sound] [--seconds N]
  *                    [--envprobe 报告.json [--envprobe-write] [--probe-docs]]
+ *                    [--touch 相对路径]（写入 PID 探针，验证游戏数据目录重定向；可重复）
  *
  *   --sound          循环播放一段轻提示音，方便验证按进程调音量（会建立一条 WASAPI 音频会话）
  *   --seconds        到时间自动退出；不给则一直开着
@@ -29,6 +30,8 @@ internal static class Program
         int seconds = 0;
         string? envProbe = null;
         bool envProbeWrite = false, probeDocs = false;
+        int showDelay = 0;
+        var touches = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -46,7 +49,23 @@ internal static class Program
                 case "--envprobe": envProbe = Next(); break;
                 case "--envprobe-write": envProbeWrite = true; break;
                 case "--probe-docs": probeDocs = true; break;
+                case "--touch": touches.Add(Next()); break;
+                case "--show-delay": showDelay = int.TryParse(Next(), out int sd) ? sd : 0; break;
             }
+        }
+
+        // 探针：用相对路径往指定文件写一行内容（验证游戏数据目录重定向；相对路径基于工作目录）
+        foreach (string rel in touches)
+        {
+            if (string.IsNullOrWhiteSpace(rel)) continue;
+            try
+            {
+                string path = Path.IsPathRooted(rel) ? rel : Path.GetFullPath(rel);
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(path, $"pid={Environment.ProcessId} time={DateTime.Now:HH:mm:ss.fff}");
+            }
+            catch { /* 探针失败不影响窗口显示 */ }
         }
 
         if (!string.IsNullOrWhiteSpace(envProbe))
@@ -104,6 +123,9 @@ internal static class Program
             timer.Start();
         }
 
+        // 模拟游戏加载慢：延迟显示窗口（验证"未就绪窗口稍后就绪自动补排"）
+        if (showDelay > 0) Thread.Sleep(showDelay * 1000);
+
         Application.Run(form);
 
         try { player?.Stop(); player?.Dispose(); } catch { /* 忽略 */ }
@@ -125,6 +147,7 @@ internal static class Program
             ["envTemp"] = Environment.GetEnvironmentVariable("TEMP"),
             ["envTmp"] = Environment.GetEnvironmentVariable("TMP"),
             ["envUserProfile"] = Environment.GetEnvironmentVariable("USERPROFILE"),
+            ["envCompatLayer"] = Environment.GetEnvironmentVariable("__COMPAT_LAYER"),
             ["envExtraTag"] = Environment.GetEnvironmentVariable("TEST_ACCOUNT_TAG"),
             ["v5AcctRoot"] = Environment.GetEnvironmentVariable("V5AcctRoot"),
             ["v5AcctMask"] = Environment.GetEnvironmentVariable("V5AcctMask")

@@ -47,6 +47,36 @@ public sealed class WindowLayoutSettings
     /// <summary>顺序启动：等上一个实例的窗口就绪后再启动下一个</summary>
     public bool SequentialLaunch { get; set; }
 
+    /// <summary>固定宽高比（如 "16:9"；留空 = 不限制）</summary>
+    public string FixedRatio { get; set; } = "";
+
+    /// <summary>高 DPI 清晰显示：给目标进程加 HIGHDPIAWARE 兼容层</summary>
+    public bool HighDpi { get; set; }
+
+    /// <summary>跳过登录动画：启动前改写阴阳师 clientconfig 的 launchVideoState</summary>
+    public bool SkipLoginAnimation { get; set; }
+
+    /// <summary>伪装模式：把实例窗口图标换成普通程序图标</summary>
+    public bool Disguise { get; set; }
+
+    /// <summary>伪装图标文件（.ico/.exe/.dll；留空 = 系统默认文件夹图标）</summary>
+    public string DisguiseIcon { get; set; } = "";
+
+    /// <summary>锁定窗口大小（排列后窗口被缩放时自动还原）</summary>
+    public bool LockWindowSize { get; set; }
+
+    /// <summary>锁定窗口位置（排列后窗口被移动时自动还原）</summary>
+    public bool LockPosition { get; set; }
+
+    /// <summary>省资源模式：非前台实例自动降低进程优先级</summary>
+    public bool EcoMode { get; set; }
+
+    /// <summary>记录启动时间：启动时把精确时间写进运行日志</summary>
+    public bool RecordLaunchTime { get; set; }
+
+    /// <summary>复位快捷键（如 "Ctrl+Alt+R"，按下后重新排列窗口；留空 = 禁用）</summary>
+    public string ResetHotkey { get; set; } = "Ctrl+Alt+R";
+
     /// <summary>布局方案（预设）</summary>
     public List<LayoutPreset> Presets { get; set; } = new();
 
@@ -73,6 +103,16 @@ public sealed class WindowLayoutSettings
         AutoVolume = other.AutoVolume;
         KeepOneSound = other.KeepOneSound;
         SequentialLaunch = other.SequentialLaunch;
+        FixedRatio = other.FixedRatio;
+        HighDpi = other.HighDpi;
+        SkipLoginAnimation = other.SkipLoginAnimation;
+        Disguise = other.Disguise;
+        DisguiseIcon = other.DisguiseIcon;
+        LockWindowSize = other.LockWindowSize;
+        LockPosition = other.LockPosition;
+        EcoMode = other.EcoMode;
+        RecordLaunchTime = other.RecordLaunchTime;
+        ResetHotkey = other.ResetHotkey;
     }
 
     /// <summary>把越界值夹回合法区间；返回是否做过修正</summary>
@@ -102,6 +142,17 @@ public sealed class WindowLayoutSettings
             BackgroundVolume = Math.Clamp(BackgroundVolume, 0, 100);
             changed = true;
         }
+
+        string ratio = WindowPlanner.NormalizeRatio(FixedRatio);
+        if (ratio != FixedRatio) { FixedRatio = ratio; changed = true; }
+
+        string icon = (DisguiseIcon ?? "").Trim();
+        if (icon != DisguiseIcon) { DisguiseIcon = icon; changed = true; }
+
+        string hotkey = HotkeyParser.Normalize(ResetHotkey);
+        // 留空是合法的"禁用"；非空但非法时退回默认快捷键
+        if (hotkey.Length == 0 && !string.IsNullOrWhiteSpace(ResetHotkey)) hotkey = "Ctrl+Alt+R";
+        if (hotkey != ResetHotkey) { ResetHotkey = hotkey; changed = true; }
 
         Presets ??= new List<LayoutPreset>();
         if (Presets.Count > 20)
@@ -135,8 +186,18 @@ public sealed class WindowLayoutSettings
                      : AutoVolume ? $"自动音量（背景 {BackgroundVolume}%）"
                      : $"音量 {Volume}%";
         string tpl = string.IsNullOrEmpty(TitleTemplate) ? "不改标题" : $"标题“{TitleTemplate}”";
+        var extra = new List<string>();
+        if (!string.IsNullOrEmpty(FixedRatio)) extra.Add($"比例 {FixedRatio}");
+        if (HighDpi) extra.Add("高DPI");
+        if (SkipLoginAnimation) extra.Add("跳过登录动画");
+        if (Disguise) extra.Add("伪装图标");
+        if (LockWindowSize) extra.Add("锁大小");
+        if (LockPosition) extra.Add("锁位置");
+        if (EcoMode) extra.Add("省资源");
+        if (RecordLaunchTime) extra.Add("记时");
         return $"{cols} · 间距 {Gap} · 留白 {Margin} · 不透明度 {Opacity}% · {sound} · {tpl}" +
-               (SequentialLaunch ? " · 顺序启动" : "");
+               (SequentialLaunch ? " · 顺序启动" : "") +
+               (extra.Count > 0 ? " · " + string.Join(" · ", extra) : "");
     }
 
     public static List<LayoutPreset> DefaultPresets() => new()
@@ -307,6 +368,85 @@ public static class WindowPlanner
                 cellW, cellH);
         }
         return rects;
+    }
+
+    /// <summary>
+    /// 把网格格子收成"按屏幕算出的合适窗口大小"并居中：
+    /// 单个窗口上限为工作区宽度的 50%、高度的 55%，避免窗口少（尤其 1 个）时被网格撑到整屏。
+    /// 格子本身更小时原样返回。
+    /// </summary>
+    public static Rectangle CapToDefaultWindow(Rectangle cell, Rectangle workArea)
+    {
+        if (cell.Width <= 0 || cell.Height <= 0 || workArea.Width <= 0 || workArea.Height <= 0) return cell;
+        int maxW = Math.Max(1, (int)Math.Round(workArea.Width * 0.50));
+        int maxH = Math.Max(1, (int)Math.Round(workArea.Height * 0.55));
+        int w = Math.Min(cell.Width, maxW);
+        int h = Math.Min(cell.Height, maxH);
+        if (w == cell.Width && h == cell.Height) return cell;
+        return new Rectangle(cell.X + (cell.Width - w) / 2, cell.Y + (cell.Height - h) / 2, w, h);
+    }
+
+    /// <summary>
+    /// 解析 "宽:高" 比例（如 "16:9"）；支持全角冒号、x、× 分隔。非法或超出 1:4~4:1 返回 null。
+    /// </summary>
+    public static double? ParseRatio(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string t = text.Trim().Replace('：', ':').Replace('x', ':').Replace('X', ':').Replace('×', ':');
+        string[] parts = t.Split(':', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2) return null;
+        if (!double.TryParse(parts[0], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double w) ||
+            !double.TryParse(parts[1], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double h))
+            return null;
+        if (w <= 0 || h <= 0) return null;
+        double ratio = w / h;
+        if (ratio < 0.25 || ratio > 4.0) return null;
+        return ratio;
+    }
+
+    /// <summary>规范化比例文本："16:9" / "16:10" / "4:3"；非法返回空串（视为不限制）</summary>
+    public static string NormalizeRatio(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        string t = text.Trim().Replace('：', ':').Replace('x', ':').Replace('X', ':').Replace('×', ':');
+        string[] parts = t.Split(':', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2) return "";
+        if (!double.TryParse(parts[0], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double w) ||
+            !double.TryParse(parts[1], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double h))
+            return "";
+        if (w <= 0 || h <= 0) return "";
+        double ratio = w / h;
+        if (ratio < 0.25 || ratio > 4.0) return "";
+        // 整数写法去掉小数尾巴
+        string ws = w == Math.Floor(w) ? ((long)w).ToString() : parts[0].Trim();
+        string hs = h == Math.Floor(h) ? ((long)h).ToString() : parts[1].Trim();
+        return $"{ws}:{hs}";
+    }
+
+    /// <summary>
+    /// 在给定格子里放一个指定宽高比的最大矩形并居中（固定比例用）。
+    /// ratio 非法或格子非法时原样返回格子。
+    /// </summary>
+    public static Rectangle FitRatio(Rectangle cell, double ratio)
+    {
+        if (ratio <= 0 || cell.Width <= 0 || cell.Height <= 0) return cell;
+
+        int w = cell.Width;
+        int h = (int)Math.Round(cell.Width / ratio);
+        if (h > cell.Height)
+        {
+            h = cell.Height;
+            w = (int)Math.Round(cell.Height * ratio);
+        }
+        w = Math.Clamp(w, 1, cell.Width);
+        h = Math.Clamp(h, 1, cell.Height);
+        int x = cell.X + (cell.Width - w) / 2;
+        int y = cell.Y + (cell.Height - h) / 2;
+        return new Rectangle(x, y, w, h);
     }
 
     private static readonly Regex IndexToken = new(@"\{index(?::(0+))?\}", RegexOptions.IgnoreCase | RegexOptions.Compiled);

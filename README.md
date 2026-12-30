@@ -9,9 +9,14 @@
 - 覆盖五类常见的单实例限制：命名对象、进程级"杀掉旧实例"、文件锁、
   注册表标记、进程枚举
 - 多开窗口管理：启动后按网格自动排列窗口、自定义标题、窗口不透明度、
-  逐窗口音量（失焦自动降音量 / 只保留一个声音）、顺序启动、布局方案
+  逐窗口音量（失焦自动降音量 / 只保留一个声音）、顺序启动、布局方案、排列预览
+- 窗口选项：固定宽高比、高 DPI 清晰显示、跳过阴阳师登录动画、伪装模式（图标）、
+  锁定窗口大小/位置、省资源模式（非前台降优先级）、记录启动时间、复位快捷键
 - 账号独立环境：每个实例独立数据目录（Roaming / Local / LocalLow / 文档 / TEMP），
   由注入模块在文件层重定向，首次创建可继承现有登录配置，支持额外环境变量与账号目录管理
+- 阴阳师专区：一键定位阴阳师桌面版目录并配置多开推荐项（跳过登录动画 / 16:9 / 高DPI /
+  自动排列 / 自动音量 / 顺序启动 / 标题模板）；「账号与数据」页集中管理独立账号环境与
+  游戏 `Documents` 配置隔离
 - 附带命令行版本，便于脚本化与自测
 
 ---
@@ -68,15 +73,21 @@ V5Sharp/
 │   ├─ WindowArranger.cs    等候窗口就绪 → 网格排列 → 跳过未响应 → 激活首个
 │   ├─ AudioMixer.cs        WASAPI 按进程读写信道音量
 │   ├─ AudioPolicy.cs       音量策略：自动音量 / 只保留一个声音
-│   ├─ AccountEnvironment.cs 账号独立环境：槽位目录、首次继承、额外环境变量、目录管理
+│   ├─ EcoPolicy.cs         省资源模式：非前台实例降为 BelowNormal 优先级
+│   ├─ LoginAnimation.cs    跳过登录动画：clientconfig 的 launchVideoState 改写/备份/恢复
+│   ├─ Hotkey.cs            全局快捷键文本解析/规范化（Ctrl+Alt+R 等）
+│   ├─ OnmyojiZone.cs       阴阳师专区：游戏目录识别、安装信息/登录动画状态、推荐配置、设置存储
+│   ├─ AccountEnvironment.cs 账号独立环境：槽位目录、首次继承、游戏数据隔离、额外环境变量、目录管理
 │   └─ Win32.cs             P/Invoke 声明
 ├─ src/V5Sharp.App/         WinForms 宿主（自绘的浅色界面）
 │   ├─ MainForm.cs          主窗口
-│   ├─ LayoutDialog.cs      「窗口布局」对话框（网格/外观/音量/布局方案）
+│   ├─ OnmyojiDialog.cs     「阴阳师专区」对话框（定位游戏 / 推荐配置 / 登录动画）
+│   ├─ LayoutDialog.cs      「窗口布局」对话框（网格/预览/外观/音量/布局方案管理）
+│   ├─ WindowOptionsDialog.cs 「窗口选项」对话框（比例/DPI/登录动画/伪装/锁定/省资源/快捷键）
 │   ├─ AccountDialog.cs     「账号独立环境」对话框（隔离范围/继承/账号目录管理）
 │   ├─ Glass/               自绘控件、主题、字体加载
 │   └─ Fonts/               内嵌的 MiSans 三个字重
-├─ tools/V5Sharp.Cli/       命令行入口（launch / arrange / layout / windows / volume / focus / selftest）
+├─ tools/V5Sharp.Cli/       命令行入口（launch / arrange / layout / windows / volume / focus / yys / selftest）
 ├─ native/V5Hook/           注入模块（x86/x64 同一份源码，无 CRT 依赖）
 │   ├─ v5hook.c             各 API 的 hook、名字改写、hook 日志
 │   ├─ hook.c               系统调用桩 inline hook（不依赖反汇编引擎）
@@ -163,16 +174,20 @@ git push origin v1.1.0
 
 1. 运行 `dist\app\V5多开器Pro.exe`。目标程序需要管理员权限时，本工具也要以管理员身份运行；
 2. 选择或拖入目标 exe，确认"工作目录"，设置实例数，点"启动全部"；
+   （玩阴阳师桌面版时可直接点第一行「阴阳师专区…」，让专区自动定位游戏并一键配置推荐项，见下文）
 3. 列表里能看到每个实例的 PID / 组号 / 状态，可以"追加一个"或"结束全部"；
    双击某个实例把它的窗口提到最前，右键打开它的改名日志目录；
-4. 点「窗口布局…」可设置网格排列、标题模板、不透明度、音量策略与布局方案；
-   打开「启动后自动排列」后，每次"启动全部"都会等窗口就绪并按网格摆好；
-5. 多个账号需要各自独立的登录态/配置时，打开「独立账号环境」开关并点「账号环境…」设置
-   隔离范围、账号根目录和首次继承（详见"账号独立环境"一节）；每个实例对应 `account-01`、`account-02`……；
-6. 勾选"记录改名日志"时，每个实例的改名记录写到 `Log\instance_<组号>.log`。
+4. 点「窗口布局…」可设置网格排列、标题模板、不透明度、音量策略、布局方案，
+   以及右上角的「启动后自动排列」开关；打开后每次"启动全部"都会等窗口就绪并按网格摆好；
+5. 点「窗口选项…」可设置固定比例、高 DPI、跳过登录动画、伪装图标、锁定大小/位置、
+   省资源、记录启动时间和复位快捷键（详见"窗口选项"一节）；
+6. 账号独立环境（隔离范围、账号根目录、游戏 Documents 数据隔离、账号目录列表）在
+   「阴阳师专区… → 账号与数据」页里设置；每个实例对应 `account-01`、`account-02`……
+   （详见"账号独立环境"一节）；
+7. 勾选"记录改名日志"时，每个实例的改名记录写到 `Log\instance_<组号>.log`。
 
-配置保存在 exe 同目录的 `v5sharp.ini`（窗口布局与账号环境分别存在同目录的
-`v5sharp.layout.json`、`v5sharp.account.json`，点「保存」时生成）：
+配置保存在 exe 同目录的 `v5sharp.ini`（窗口布局、账号环境、专区记忆分别存在同目录的
+`v5sharp.layout.json`、`v5sharp.account.json`、`v5sharp.onmyoji.json`，点「保存」/一键配置时生成）：
 
 ```ini
 [V5Sharp]
@@ -206,7 +221,7 @@ TopMost=0                     ; 窗口是否置顶（标题栏右上角的图钉
 
 ```jsonc
 {
-  "autoArrange": true,            // 启动全部后自动排列（界面上的「启动后自动排列」开关）
+  "autoArrange": true,            // 启动全部后自动排列（「窗口布局」对话框右上角的开关）
   "columns": 2,                   // 网格列数，0 = 自动（2 个窗口 2 列，3~4 个 2 列，5~9 个 3 列）
   "gap": 8,                       // 窗口间距（像素）
   "margin": 10,                   // 屏幕边距（像素）
@@ -218,14 +233,27 @@ TopMost=0                     ; 窗口是否置顶（标题栏右上角的图钉
   "autoVolume": true,             // 自动音量
   "keepOneSound": false,          // 只保留一个声音（优先于自动音量）
   "sequentialLaunch": true,       // 顺序启动：等上一个窗口就绪再启动下一个
+  "fixedRatio": "16:9",           // 固定宽高比（"16:9" / "16:10" / "4:3" 或自定义 "W:H"；留空不限制）
+  "highDpi": false,               // 高 DPI 清晰显示：目标进程加 HIGHDPIAWARE 兼容层
+  "skipLoginAnimation": false,    // 跳过登录动画：启动前把阴阳师 clientconfig 的 launchVideoState 设为 true
+  "disguise": false,              // 伪装模式：替换实例窗口图标（任务栏 / Alt-Tab）
+  "disguiseIcon": "",             // 伪装图标文件（.ico/.exe/.dll）；留空 = 系统默认文件夹图标
+  "lockWindowSize": false,        // 锁定窗口大小：被缩放时自动还原
+  "lockPosition": false,          // 锁定位置：被移动时自动还原
+  "ecoMode": false,               // 省资源模式：非前台实例降为 BelowNormal 优先级
+  "recordLaunchTime": false,      // 记录启动时间：运行日志写入精确启动时间
+  "resetHotkey": "Ctrl+Alt+R",    // 复位快捷键（重新排列窗口）；留空禁用
   "presets": [ /* 布局方案：保存一组网格参数 + 外观/音量策略 */ ]
 }
 ```
 
 - **自动排列**：点「启动全部」后先等各实例的主窗口出现并响应，再按所选显示器的
   工作区切网格，摆好每个窗口；只把"可见外框"对齐到格子（自动补偿 Win10/11 窗口
-  四周那圈透明缩放边），格子之间不留缝。未就绪/未响应的窗口先跳过，20 秒内出现
-  会自动补排；也可以随时点实例列表右下角的「重新排列」。排列完成后把第一个窗口提到最前。
+  四周那圈透明缩放边），格子之间不留缝。未就绪/未响应的窗口先跳过，之后 60 秒内在后台
+  继续观察：一旦窗口就绪就自动重新排列全部窗口（游戏加载慢时也适用）；也可以随时点
+  实例列表右下角的「重新排列」。排列完成后把第一个窗口提到最前。
+  单个窗口大小会按当前屏幕工作区算上限（宽 ≤ 工作区 50%、高 ≤ 工作区 55%），格子比上限大时
+  窗口居中摆放，所以 1 个窗口或少量窗口不会被网格撑满整屏（如 2560×1440 下单窗口 16:9 为 1280×720）。
 - **标题模板**：`{name}` = 程序名，`{index}` = 启动序号（`{index:00}` → `01`）。
   例如 `{name} {index:00}` 会把窗口标题改成"阴阳师 01""阴阳师 02"。
 - **不透明度**：20–100；用分层窗口（`WS_EX_LAYERED`）实现，独占全屏程序可能无效。
@@ -237,21 +265,101 @@ TopMost=0                     ; 窗口是否置顶（标题栏右上角的图钉
     会在之后的每秒轮询里自动补上。
 - **顺序启动**：勾选后等上一个实例的窗口就绪（最长 30 秒，进程提前退出则跳过等待）
   再启动下一个，避免多个实例同时初始化抢资源。
-- **布局方案**：对话框里可把当前设置保存成命名方案（最多 20 个），一键应用 / 删除；
-  首次运行自带「自动网格 / 左右平分 / 四宫格」三个方案。
+- **布局方案**：对话框里可把当前设置保存成命名方案（最多 20 个），支持上移 / 下移 /
+  重命名 / 复制 / 应用 / 删除；首次运行自带「自动网格 / 左右平分 / 四宫格」三个方案。
+- **排列预览**：布局对话框里按当前列数、间距、留白与固定比例实时画出窗口块，
+  改参数立刻能看到效果。
 - 界面上的「保存并立即排列」会在保存后直接对运行中的实例排一次。
+
+---
+
+### 阴阳师专区（定位游戏 + 推荐配置 + 账号与数据）
+
+主界面左卡片第一行是「阴阳师专区…」，右侧显示定位摘要（已定位路径 / 未定位）。专区对话框分两页
+（顶部胶囊标签切换），面向阴阳师桌面版把常用设置收在一处；配置本身仍写在 `v5sharp.ini` /
+`v5sharp.layout.json` / `v5sharp.account.json`，专区只多存一个 `v5sharp.onmyoji.json` 记住最近定位到的游戏目录。
+
+**推荐配置页**
+
+- **游戏目录**：自动识别按「当前填写 > 安装注册表（`HKCU\Software\YysMuMu Game\InstallPath`）>
+  常见目录 > 有界磁盘浅扫描（限时 1.5 秒 / 1500 个目录）」顺序查找，也可点「自动查找」或
+  「选择目录…」手动指定。目录里要有 `Launch.exe` 或 `bin\onmyoji.exe`（两者都有时用 `Launch.exe`
+  启动、受保护进程填 `onmyoji.exe`）。对话框会列出 `Launch.exe / bin\onmyoji.exe / clientconfig`
+  的检测结果与 `clientconfig` 当前的登录动画状态。
+- **多开推荐配置（勾选后一键配置）**：默认勾选 跳过登录动画、固定 16:9、高 DPI、自动排列、
+  自动音量（失焦 5%）、顺序启动、标题「阴阳师 01…」；省资源、记录启动时间默认不勾。
+  配置时同时把程序路径 / 工作目录 / 受保护进程写回主界面，并生成/更新「阴阳师多开」布局方案；
+  勾选「跳过登录动画」时会在配置前立即应用一遍（含已有账号槽位里的配置）。
+  账号相关设置不在这份清单里，由「账号与数据」页单独管理。
+- **登录动画**：实时显示 `clientconfig` 的 `launchVideoState` 状态，可「立即跳过登录动画」
+  或「恢复原状」（首次改写前自动备份，详见下一节「窗口选项」）。
+
+**账号与数据页**
+
+- **独立账号环境**：总开关「启用独立账号环境」+「隔离游戏数据（阴阳师 Documents）」开关；
+  点「详细设置…」打开原来的「账号独立环境」对话框（隔离范围、账号根目录、首次继承、额外环境变量）。
+  全新配置下两个开关默认打开；关闭总开关时游戏数据隔离会一并关掉，打开游戏数据隔离会自动启用总开关。
+- **已有账号目录**：列出各槽位目录，可刷新、打开根目录、清除所选账号（下次启动重建）。
+- **游戏数据隔离（阴阳师 Documents）**：阴阳师桌面版把登录记录、角色配置写在游戏目录 `Documents` 下。
+  开启后每个账号槽位拥有自己的 `GameData`：
+  - 注入模块在文件层把 `<游戏目录>\Documents\clientconfig`、`cloudconfig`、`videoconfig`、
+    `featherconfig`、`logoconfig`、`userdata` 重定向到 `account-NN\GameData\...`（由 `V5AcctExtra`
+    下发映射），游戏写配置只会写进自己的账号目录；
+  - `res`、`movie`、`cloudfilesys3` 等大资源目录不受影响，仍然共用游戏目录里的那一份；
+  - 账号槽位第一次创建时把现有游戏配置复制进来（写 `.seeded` 后不再复制），之后各账号互不覆盖；
+  - 开启后「跳过登录动画」会同时改写主配置与已有槽位里的 `clientconfig`（否则游戏读的是各自槽位那份）。
+
+> 专区只是按阴阳师推荐值打包配置窗口/启动设置并集中管理账号环境，之后仍可在「窗口布局…」
+> 「窗口选项…」里单独调整；主界面不再单独摆放账号入口。
+
+---
+
+### 窗口选项（比例 / 跳过登录动画 / 伪装 / 锁定 / 省资源 / 快捷键）
+
+点主界面「窗口选项…」打开设置，配置与布局一起存在 `v5sharp.layout.json`（字段见上一节）：
+
+- **固定宽高比**（16:9 / 16:10 / 4:3，可点按钮切换）：排列时每个窗口在格子里按比例取最大尺寸并居中
+  （例如 2 列 10 px 留白、16:9 时窗口为 1266×712 居中在格子里），不会拉伸变形。
+- **高 DPI 清晰显示**：给目标进程的环境加 `__COMPAT_LAYER=HIGHDPIAWARE`（系统兼容层，不写注册表），
+  让目标按高 DPI 清晰渲染；需要目标自身支持。
+- **跳过登录动画**（阴阳师桌面版）：启动前把游戏公共配置 `Documents\clientconfig`（十六进制编码的
+  JSON）里的 `launchVideoState` 设为 `true`（true = 不播放登录动画，false = 播放）。
+  - 第一次改写前把原文件备份为 `clientconfig.v5sharp-orig`；对话框里的「恢复登录动画设置」按备份还原
+    （没有备份时把 `launchVideoState` 设回 false）。
+  - 配置正被运行中的游戏占用（独占打开失败）时不改写，日志/对话框里明确提示"关闭已打开的游戏后下次启动生效"。
+  - 找不到 `clientconfig`（不是阴阳师或工作目录不对）时安静跳过并在日志说明；普通 JSON 格式也兼容。
+  - 只改这一个布尔开关，不碰账号、区服等其他字段。
+- **省资源模式**：每秒按当前焦点调整实例进程优先级——非前台实例降为 `BelowNormal`，前台实例（以及
+  切回前台后）恢复 `Normal`；焦点不在任何实例时沿用最近激活的实例。关闭开关后会把已下调的优先级
+  恢复为 `Normal`。**只改优先级**，不修改画质/帧率等游戏内配置。
+- **记录启动时间**：每个实例启动时把精确到毫秒的时间写进运行日志
+  （`实例 #1 启动时间：2026-12-29 19:40:07.624`）。
+- **锁定窗口大小 / 锁定位置**：排列记住每个窗口的目标矩形；之后每秒检查，窗口被缩放/移动时
+  用 `SetWindowPos`（不抢焦点）自动还原并写日志"锁定窗口：实例 #N 被移动/缩放，已还原到 …"。
+  最小化/最大化的窗口不处理，避免和窗口状态切换打架。
+- **伪装模式**：通过 `WM_SETICON` 把实例窗口的小/大图标换成普通程序图标（任务栏与 Alt-Tab 生效），
+  可在对话框里选 `.ico / .exe / .dll` 文件，留空用系统自带的文件夹图标；不修改窗口标题
+  （标题由布局里的标题模板控制）。
+- **排列复位快捷键**：默认 `Ctrl+Alt+R`（全局生效，用 `RegisterHotKey` 注册）。按下后立即把运行中的
+  实例重新按当前布局排列（含标题/比例/伪装等）。对话框里点击快捷键按钮后直接按下新组合键即可重设
+  （需包含 Ctrl / Alt / Win 之一，支持字母、数字、F1–F12），也可以清除禁用。若组合键已被其他程序
+  （例如同时开着的平安志）占用，会在日志里提示注册失败并给出改用其他组合键的提示。
+
+> 本工具是通用多开器：截图里属于游戏账号/会员体系的功能（「省资源画质」要改游戏画质配置、
+> 「直接启动」「账号绑定」「参与方案」「网易会员」）没有实现；「识别屏幕编号」「拖动预览改位置」
+> 也暂未做，排列仍按网格自动计算。
 
 ---
 
 ### 账号独立环境（每个账号一份数据目录）
 
 参考平安志的"账号独立环境"：同一个程序多开时，不同账号的登录态、配置、缓存要分开存。
-主界面点「账号环境…」打开设置，打开「独立账号环境」开关后生效；配置保存在 exe 同目录的
-`v5sharp.account.json`：
+入口在「阴阳师专区… → 账号与数据」页：打开「启用独立账号环境」开关，点「详细设置…」可改隔离范围、
+根目录、首次继承与额外环境变量；配置保存在 exe 同目录的 `v5sharp.account.json`：
 
 ```jsonc
 {
-  "enabled": true,                       // 主界面「独立账号环境」开关
+  "enabled": true,                       // 「账号与数据」页的「启用独立账号环境」开关
   "rootDir": "",                         // 账号根目录；留空 = %LOCALAPPDATA%\V5Sharp\accounts
   "redirectRoaming": true,               // 隔离 %APPDATA%
   "redirectLocal": true,                 // 隔离 %LOCALAPPDATA%
@@ -262,7 +370,9 @@ TopMost=0                     ; 窗口是否置顶（标题栏右上角的图钉
   "seedOnCreate": false,                 // 账号目录首次创建时从真实用户目录复制一份已有数据
   "seedRoaming": "Netease",              // 要继承的 Roaming 子目录（; 分隔，* = 整个目录）
   "seedLocal": "Netease",                // 要继承的 Local 子目录
-  "extraEnv": "CUSTOM_MPAY_DATA_PATH={roaming}\\Netease\\Mpay"  // 额外环境变量，; 或换行分隔
+  "extraEnv": "CUSTOM_MPAY_DATA_PATH={roaming}\\Netease\\Mpay",  // 额外环境变量，; 或换行分隔
+  "isolateGameData": false,              // 隔离游戏 Documents 下的账号配置（阴阳师：映射到 account-NN\GameData）
+  "seedGameData": true                   // 游戏数据隔离首次创建时继承现有 clientconfig / userdata 等
 }
 ```
 
@@ -282,12 +392,18 @@ TopMost=0                     ; 窗口是否置顶（标题栏右上角的图钉
 - **额外环境变量**：`KEY=VALUE`，多项用 `;` 或换行分隔。可用占位符：
   `{root}` 账号目录、`{slot}` 序号、`{slot00}` 补零序号、`{roaming}` `{local}` `{localLow}` `{temp}`
   `{documents}` `{profile}`、`{realRoaming}` `{realLocal}` `{realLocalLow}` `{realUserProfile}`、`{group}` 组号。
+- **游戏数据隔离（阴阳师 Documents）**：勾选「游戏数据（阴阳师 Documents）」（或由「阴阳师专区」
+  的「独立账号数据」开启）后，还会把游戏工作目录下 `Documents` 里的账号配置映射到各槽位
+  `account-NN\GameData`（`clientconfig / cloudconfig / videoconfig / featherconfig / logoconfig / userdata`），
+  首次创建时从现有配置继承（写 `.seeded` 标记）。`V5AcctExtra` 环境变量把「源绝对路径=>槽位内路径」列表
+  交给注入模块，以额外前缀映射的方式先于用户目录前缀匹配；`res` / `movie` 等大资源目录不映射、继续共用。
 - **账号目录管理**：对话框底部列出根目录下已有的 `account-*` 目录（路径、是否继承过、时间），
   可刷新、打开根目录、清除选中账号（删除整个账号目录，下次启动重新创建）。
 - 账号环境准备失败（目录建不出来等）会让该实例启动失败并写进日志，不会悄悄回退到公共目录；
   程序数据若写在自身安装目录（便携式程序），此功能不覆盖，需要该程序支持把数据放到用户目录。
-- 注入模块只处理绝对路径（`\??\C:\...` / `C:\...`），相对路径与系统目录不动；前缀匹配要求目录边界，
-  避免 `C:\Users\osc` 误配 `C:\Users\oscar`；多个前缀按"更具体优先"匹配。
+- 注入模块对绝对路径（`\??\C:\...` / `C:\...`）直接改写；相对路径（如 `CreateFileW("Documents\\x")`）
+  会按进程当前目录展开成绝对路径后再匹配。前缀匹配要求目录边界，避免 `C:\Users\osc` 误配
+  `C:\Users\oscar`；多个前缀按"更具体优先"匹配（游戏配置映射先于整个用户目录）。
 
 ---
 
@@ -415,11 +531,30 @@ V5Sharp.Cli.exe launch --exe "D:\App\App.exe" --count 3 --account --account-root
 # 查看 / 预演账号环境（env 不带 --slot 时列出根目录下已有账号目录）
 V5Sharp.Cli.exe env --root "D:\Accounts" --slot 1 --docs --extra-env "TAG={slot00}"
 
+# 跳过登录动画：改写 / 恢复 clientconfig 的 launchVideoState（只适用于阴阳师桌面版）
+V5Sharp.Cli.exe login-anim --workdir "D:\Onmyoji"
+V5Sharp.Cli.exe login-anim --workdir "D:\Onmyoji" --restore
+
+# 阴阳师专区：识别游戏目录（不给 --dir 时自动查找）并查看安装信息与登录动画状态
+V5Sharp.Cli.exe yys --dir "D:\Onmyoji"
+V5Sharp.Cli.exe yys
+
+# 启动时带高 DPI 兼容层、跳过登录动画、记录启动时间
+V5Sharp.Cli.exe launch --exe "D:\Onmyoji\Launch.exe" --workdir "D:\Onmyoji" --count 2 ^
+  --high-dpi --skip-login-animation --record-start-time
+
+# 账号独立环境 + 隔离游戏 Documents 里的账号配置（阴阳师专区同款）
+V5Sharp.Cli.exe launch --exe "D:\Onmyoji\Launch.exe" --workdir "D:\Onmyoji" --count 2 ^
+  --account --account-root "D:\Accounts" --account-game-data --sequential
+
 # 结束
 V5Sharp.Cli.exe kill --pid 1234,5678
 
-# 把运行中的窗口按 2 列、间距 8、留白 10 排好，并改标题 / 设不透明度（等待窗口就绪最多 5 秒）
-V5Sharp.Cli.exe arrange --pid 4208,1920 --cols 2 --gap 8 --margin 10 --title "{name} {index:00}" --opacity 85 --wait 5000
+# 把运行中的窗口按 2 列、间距 8、留白 10 排好，改标题、固定 16:9、伪装图标
+V5Sharp.Cli.exe arrange --pid 4208,1920 --cols 2 --gap 8 --margin 10 --title "{name} {index:00}" --ratio 16:9 --disguise --wait 5000
+
+# 诊断：移动某窗口可见外框（用来验证锁定/复位快捷键）
+V5Sharp.Cli.exe move --pid 4208 --x 100 --y 100 --w 800 --h 450
 
 # 查看某进程的主窗口（标题 / 可见位置 / 是否分层 / 是否未响应）；--all 列出全部顶层窗口
 V5Sharp.Cli.exe windows --pid 4208
@@ -428,7 +563,7 @@ V5Sharp.Cli.exe windows --pid 4208
 V5Sharp.Cli.exe volume --pid 4208 --level 0.6
 V5Sharp.Cli.exe volume --list
 
-# 纯逻辑自检（网格计算 / 标题模板 / 配置归一化 / 音量策略 / 方案持久化）
+# 纯逻辑自检（网格/比例/标题模板/快捷键/登录动画配置/音量策略/账号环境/方案持久化）
 V5Sharp.Cli.exe selftest
 ```
 
@@ -448,15 +583,20 @@ V5Sharp.Cli.exe selftest
 | `--account-docs` / `--account-profile` | 额外隔离「我的文档」/ 整个用户目录（默认隔离 Roaming、Local、LocalLow、TEMP） |
 | `--account-no-temp` / `--account-no-roaming` / `--account-no-local` / `--account-no-locallow` | 关掉对应默认隔离项 |
 | `--account-seed-roaming` / `--account-seed-local` | 首次创建时继承的子目录（`;` 分隔，`*` = 全部；填了即开启继承） |
+| `--account-game-data` | 额外隔离游戏工作目录 `Documents` 下的账号配置（`clientconfig` / `userdata` 等 → `account-NN\GameData`） |
 | `--account-env` | 额外环境变量 `KEY=VALUE;...`，支持 `{root}` `{slot}` `{roaming}` 等占位符 |
+| `--high-dpi` / `--skip-login-animation` / `--record-start-time` | 高 DPI 兼容层；启动前关闭阴阳师登录动画；记录精确启动时间 |
 | `--no-log` | 不写改名日志 |
 | `--wait` | 启动后等待指定秒数再退出（方便观察） |
-| `arrange` | `--pid`（逗号分隔）`--cols` `--gap` `--margin` `--monitor` `--title` `--opacity` `--wait`（毫秒） |
+| `arrange` | `--pid`（逗号分隔）`--cols` `--gap` `--margin` `--monitor` `--title` `--opacity` `--ratio 16:9` `--disguise [--icon 路径]` `--wait`（毫秒） |
 | `layout` | `--count` `--cols` `--gap` `--margin` `--monitor`；`--workarea x,y,w,h` 可离线验证网格切分 |
-| `windows` | `--pid`（逗号分隔）`--all` |
+| `windows` | `--pid`（逗号分隔）`--all`；输出含图标句柄与进程优先级 |
 | `volume` | `--pid` `--level 0..1` `--list` |
 | `focus` | `--pid` 把该进程主窗口提到最前 |
-| `env` | `--root`（不带 `--slot` 列出已有账号目录）；`--slot N` 预演第 N 个账号的环境变量与目录（加 `--docs` / `--profile` / `--extra-env`） |
+| `move` | `--pid` `--x` `--y` `--w` `--h` 移动窗口可见外框（诊断用） |
+| `login-anim` | `--workdir 游戏目录 [--restore]`：改写/恢复 clientconfig 的 `launchVideoState`，输出 changed/already/busy 等状态 |
+| `yys` | `[--dir 游戏目录或 Launch.exe]`：识别阴阳师目录（省略 `--dir` 时自动查找）并输出安装信息与登录动画状态 |
+| `env` | `--root`（不带 `--slot` 列出已有账号目录）；`--slot N` 预演第 N 个账号的环境变量与目录（加 `--docs` / `--profile` / `--extra-env` / `--game-data --workdir 游戏目录`） |
 
 ---
 
@@ -509,8 +649,21 @@ MiSans 授权：免费商用、可随软件分发，但不得单独售卖字体�
 7. 音量策略依赖默认播放设备上的音频会话：程序还没出声、没有播放设备、或使用独占声卡时
    对应实例会被跳过（之后自动重试，直到会话出现或被跳过）；
 8. 账号独立环境只重定向"用户目录"下的数据（Roaming / Local / LocalLow / 文档 / 用户目录 / TEMP）；
-   把数据写在程序安装目录或注册表里的程序不在覆盖范围内；账号目录会随启动档案保留，
-   不再需要时可在「账号环境…」对话框里清除，或直接删除根目录下的 `account-NN` 文件夹。
+   把数据写在程序安装目录或注册表里的程序不在覆盖范围内（阴阳师游戏目录 `Documents` 下的配置
+   由单独的「游戏数据隔离」映射覆盖，见上）；账号目录会随启动档案保留，不再需要时可在
+   「账号环境…」对话框里清除，或直接删除根目录下的 `account-NN` 文件夹。
+9. 跳过登录动画只处理阴阳师桌面版工作目录下的 `Documents\clientconfig`（`launchVideoState`），
+   会修改这份公共配置（首次改写前自动备份 `clientconfig.v5sharp-orig`）；游戏正在运行占用配置时
+   本次跳过不改写；开启游戏数据隔离时同时处理已有账号槽位的 `GameData\clientconfig`。
+   省资源模式只调整进程优先级，不改游戏画质/帧率。
+10. 游戏数据隔离只映射 `clientconfig / cloudconfig / videoconfig / featherconfig / logoconfig / userdata`
+    这几项配置；`res / movie / cloudfilesys3` 等大资源目录与游戏自带的 `bin\Documents`（日志）
+    不在映射范围内。阴阳师专区主要面向桌面版目录结构（`Launch.exe` + `bin\onmyoji.exe` + `Documents`），
+    其它游戏若也用游戏目录下 `Documents` 存账号配置同样适用；注册表里的游戏设置未做隔离。
+11. 复位快捷键（默认 `Ctrl+Alt+R`）是全局热键：已被其它程序占用时注册失败会在日志提示，
+    可在「窗口选项…」里换成别的组合键或清除；同一时间只运行一个多开器界面，后启动的那个
+    会因快捷键已被占用而提示注册失败。
+12. 伪装模式只替换窗口图标，不改程序文件名、进程名或标题；锁定大小/位置对最小化/最大化窗口不生效。
 
 ## 测试工程
 
@@ -521,7 +674,8 @@ tests/RegTest/      建键写值后枚举 HKCU\Software 下的同名键
 tests/WindowTarget/ 带主窗口的 WinForms 目标：--title / --width / --height / --x / --y /
                     --sound（循环播放提示音，生成 WASAPI 音频会话）/ --seconds /
                     --envprobe 报告.json [--envprobe-write] [--probe-docs]（记录进程看到的用户目录，
-                    并往已知文件夹写探针文件，验证账号独立环境）
+                    并往已知文件夹写探针文件，验证账号独立环境）/
+                    --touch 相对路径（可重复；写入 PID 探针，验证游戏数据目录重定向）
 ```
 
 用 CLI 跑一遍就能覆盖主要链路：
@@ -531,7 +685,7 @@ V5Sharp.Cli.exe launch --exe "tests\TestTarget\bin\Release\net8.0-windows\TestTa
 V5Sharp.Cli.exe launch --exe "C:\Windows\SysWOW64\notepad.exe" --count 2 --no-log   # 验证 32 位路径
 
 # 窗口布局 / 标题 / 不透明度 / 音量策略
-V5Sharp.Cli.exe selftest      # 76 项纯逻辑断言
+V5Sharp.Cli.exe selftest      # 140 项纯逻辑断言
 V5Sharp.Cli.exe launch --exe "tests\WindowTarget\bin\Release\net8.0-windows\WindowTarget.exe" --args "--title 测试 --sound" --count 2 --no-log
 V5Sharp.Cli.exe windows --pid 4208,1920
 V5Sharp.Cli.exe arrange --pid 4208,1920 --cols 2 --gap 8 --margin 10 --title "{name} {index:00}" --opacity 85 --wait 5000
@@ -542,6 +696,11 @@ V5Sharp.Cli.exe launch --exe "tests\WindowTarget\bin\Release\net8.0-windows\Wind
   --args "--title 账号测试 --seconds 20 --envprobe D:\probes --envprobe-write --probe-docs" ^
   --count 2 --no-log --account --account-root "D:\accounts" --account-docs --account-env "TAG={slot00}"
 V5Sharp.Cli.exe env --root "D:\accounts"
+
+# 游戏数据隔离：实例往相对路径 Documents\userdata\x.txt 写入，实际落在各自 account-NN\GameData\userdata\x.txt
+V5Sharp.Cli.exe launch --exe "D:\FakeGame\Launch.exe" --workdir "D:\FakeGame" ^
+  --args "--title 隔离测试 --seconds 20 --touch Documents\userdata\x.txt" ^
+  --count 2 --no-log --account --account-root "D:\accounts" --account-game-data
 ```
 
 ## 授权

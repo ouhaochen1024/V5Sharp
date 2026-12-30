@@ -26,9 +26,14 @@ if (args.Length == 0)
   V5Sharp.Cli layout   --count N [--cols N] [--gap N] [--margin N] [--monitor N] [--workarea x,y,w,h]
   V5Sharp.Cli volume   --pid <pid> [--level 0..1] [--list]
   V5Sharp.Cli focus    --pid <pid>
-  V5Sharp.Cli env      [--root 账号根目录] [--slot N [--docs] [--profile] [--extra-env ""K=V;...""]]  V5Sharp.Cli selftest");
+  V5Sharp.Cli env      [--root 账号根目录] [--slot N [--docs] [--profile] [--extra-env ""K=V;...""]]
+  V5Sharp.Cli login-anim --workdir 游戏目录 [--restore]   跳过登录动画：改写/恢复 clientconfig 的 launchVideoState
+  V5Sharp.Cli yys      [--dir 游戏目录/Launch.exe]   识别阴阳师游戏目录并查看 clientconfig 登录动画状态
+  V5Sharp.Cli move     --pid <pid> --x <x> --y <y> --w <宽> --h <高>   移动窗口可见外框（诊断）
+  V5Sharp.Cli selftest");
 
-    Console.WriteLine(@"  账号独立环境（launch 附加参数）: --account [--account-root 目录] [--account-docs] [--account-profile] [--account-no-temp] [--account-seed-roaming 子目录;..] [--account-seed-local 子目录;..] [--account-env ""K=V;K2=V2""]");
+    Console.WriteLine(@"  账号独立环境（launch 附加参数）: --account [--account-root 目录] [--account-docs] [--account-profile] [--account-no-temp] [--account-game-data] [--account-seed-roaming 子目录;..] [--account-seed-local 子目录;..] [--account-env ""K=V;K2=V2""]");
+    Console.WriteLine(@"  窗口选项（launch/arrange 附加参数）: --high-dpi  --skip-login-animation  --record-start-time  --ratio 16:9  --disguise [--icon 路径]");
     return 1;
 }
 
@@ -84,7 +89,9 @@ switch (cmd)
                     RedirectTemp = !opt.ContainsKey("account-no-temp"),
                     SeedRoaming = opt.GetValueOrDefault("account-seed-roaming", ""),
                     SeedLocal = opt.GetValueOrDefault("account-seed-local", ""),
-                    ExtraEnv = opt.GetValueOrDefault("account-env", "")
+                    ExtraEnv = opt.GetValueOrDefault("account-env", ""),
+                    IsolateGameData = opt.ContainsKey("account-game-data"),
+                    SeedGameData = true
                 };
                 acct.SeedOnCreate = acct.SeedRoaming.Length > 0 || acct.SeedLocal.Length > 0;
             }
@@ -102,9 +109,17 @@ switch (cmd)
                 WriteHookLog = !opt.ContainsKey("no-log"),
                 SequentialLaunch = opt.ContainsKey("sequential"),
                 LaunchGapMs = IntOpt("gap", 600),
-                AccountEnv = acct
+                AccountEnv = acct,
+                HighDpiCompat = opt.ContainsKey("high-dpi"),
+                RecordLaunchTime = opt.ContainsKey("record-start-time")
             };
             int count = IntOpt("count", 2);
+
+            if (opt.ContainsKey("skip-login-animation"))
+            {
+                string animDir = lo.WorkingDirectory ?? Path.GetDirectoryName(lo.ExePath) ?? "";
+                Console.WriteLine("跳过登录动画：" + LoginAnimationPatcher.Apply(animDir, acct).Message);
+            }
 
             using var mgr = new InstanceManager();
             var started = mgr.LaunchMany(lo, count, Console.WriteLine);
@@ -187,11 +202,19 @@ switch (cmd)
                 if (info is null) { Console.WriteLine($"PID={pid} 窗口已失效"); continue; }
                 found++;
                 string alpha = info.Alpha >= 0 ? $" alpha={info.Alpha}" : "";
+                string prio = "";
+                try
+                {
+                    using var pr = System.Diagnostics.Process.GetProcessById(pid);
+                    prio = $" 优先级={pr.PriorityClass}";
+                }
+                catch { /* 忽略 */ }
                 Console.WriteLine(
                     $"PID={info.Pid} HWND=0x{info.Handle.ToInt64():X} 标题=\"{info.Title}\" " +
                     $"可见=({info.VisibleBounds.X},{info.VisibleBounds.Y},{info.VisibleBounds.Width}x{info.VisibleBounds.Height}) " +
                     $"窗口框=({info.WindowRect.X},{info.WindowRect.Y},{info.WindowRect.Width}x{info.WindowRect.Height}) " +
-                    $"分层={info.Layered}{alpha} 未响应={info.Hung} 最小化={info.Minimized} 最大化={info.Maximized}");
+                    $"分层={info.Layered}{alpha} 未响应={info.Hung} 最小化={info.Minimized} 最大化={info.Maximized} " +
+                    $"图标小=0x{info.IconSmall.ToInt64():X} 图标大=0x{info.IconBig.ToInt64():X}{prio}");
             }
             return found > 0 ? 0 : 4;
         }
@@ -221,7 +244,10 @@ switch (cmd)
                 Margin = IntOpt("margin", 0),
                 MonitorIndex = IntOpt("monitor", 0),
                 TitleTemplate = opt.GetValueOrDefault("title", ""),
-                Opacity = IntOpt("opacity", 100)
+                Opacity = IntOpt("opacity", 100),
+                FixedRatio = opt.GetValueOrDefault("ratio", ""),
+                Disguise = opt.ContainsKey("disguise"),
+                DisguiseIcon = opt.GetValueOrDefault("icon", "")
             };
 
             var report = WindowArranger.Arrange(targets, s, IntOpt("wait", 0), Console.WriteLine);
@@ -312,9 +338,10 @@ switch (cmd)
                     RootDir = root,
                     RedirectDocuments = opt.ContainsKey("docs"),
                     RedirectUserProfile = opt.ContainsKey("profile"),
-                    ExtraEnv = opt.GetValueOrDefault("extra-env", "")
+                    ExtraEnv = opt.GetValueOrDefault("extra-env", ""),
+                    IsolateGameData = opt.ContainsKey("game-data")
                 };
-                var env = AccountEnvironment.Prepare(cfg, slot, 0);
+                var env = AccountEnvironment.Prepare(cfg, slot, 0, workDir: opt.GetValueOrDefault("workdir", ""));
                 Console.WriteLine($"账号 {slot:00} 目录: {env.SlotDir}");
                 Console.WriteLine($"  Roaming={env.Roaming}");
                 Console.WriteLine($"  Local={env.Local}");
@@ -333,6 +360,60 @@ switch (cmd)
             foreach (var s in slots)
                 Console.WriteLine($"  账号 {s.Slot:00}  {s.Dir}  {(s.Seeded ? "已继承种子" : "空白/独立创建")}  修改于 {s.LastWriteTime:yyyy-MM-dd HH:mm}");
             return 0;
+        }
+
+    case "login-anim":
+        {
+            string wd = opt.GetValueOrDefault("workdir", "");
+            bool restore = opt.ContainsKey("restore");
+            var r = restore ? LoginAnimationPatcher.Restore(wd) : LoginAnimationPatcher.Apply(wd);
+            Console.WriteLine($"found={r.Found} changed={r.Changed} already={r.AlreadySkipped} busy={r.Busy} backedUp={r.BackedUp}");
+            Console.WriteLine(r.Message);
+            return r.Found ? 0 : 4;
+        }
+
+    case "yys":
+        {
+            string hint = opt.GetValueOrDefault("dir", "");
+            OnmyojiGame? g = hint.Length > 0 ? OnmyojiZone.Describe(hint, "手动指定") : null;
+            if (g is null)
+            {
+                var found = hint.Length > 0
+                    ? OnmyojiZone.Detect(hint)
+                    : OnmyojiZone.Detect(opt.GetValueOrDefault("workdir", ""));
+                g = found.Count > 0 ? found[0] : null;
+            }
+            if (g is null)
+            {
+                Console.WriteLine("未找到阴阳师游戏目录（可用 --dir 指定游戏目录或 Launch.exe）");
+                return 4;
+            }
+            Console.WriteLine($"游戏目录: {g.Dir}（{g.Source}）");
+            Console.WriteLine($"  Launch.exe: {(g.HasLaunch ? g.LaunchExe : "未找到")}");
+            Console.WriteLine($"  onmyoji.exe: {(g.HasClient ? g.ClientExe : "未找到")}");
+            Console.WriteLine($"  Documents: {g.DocumentsDir}（{(Directory.Exists(g.DocumentsDir) ? "存在" : "不存在")}）");
+            Console.WriteLine($"  clientconfig: {(g.HasClientConfig ? g.ClientConfig : "未找到")}");
+            Console.WriteLine($"  登录动画: {g.LoginStateText}");
+            Console.WriteLine($"  推荐程序路径: {g.ExePath}");
+            Console.WriteLine($"  受保护进程: {OnmyojiZone.ProcessName}");
+            return 0;
+        }
+
+    case "move":
+        {
+            int pid = IntOpt("pid", 0);
+            IntPtr hwnd = WindowManager.FindMainWindow(pid);
+            if (hwnd == IntPtr.Zero) { Console.Error.WriteLine($"PID={pid} 没有找到主窗口"); return 4; }
+            var cur = WindowManager.GetVisibleBounds(hwnd);
+            int x = opt.ContainsKey("x") ? IntOpt("x", cur.X) : cur.X;
+            int y = opt.ContainsKey("y") ? IntOpt("y", cur.Y) : cur.Y;
+            int w = opt.ContainsKey("w") ? IntOpt("w", cur.Width) : cur.Width;
+            int h = opt.ContainsKey("h") ? IntOpt("h", cur.Height) : cur.Height;
+            bool ok = WindowManager.MoveVisible(hwnd, new Rectangle(x, y, w, h));
+            Console.WriteLine(ok
+                ? $"已移动 PID={pid} 到 ({x},{y}) {w}x{h}"
+                : $"移动 PID={pid} 失败");
+            return ok ? 0 : 3;
         }
 
     case "selftest":

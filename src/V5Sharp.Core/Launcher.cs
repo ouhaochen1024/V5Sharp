@@ -50,6 +50,12 @@ public sealed class LaunchOptions
 
     /// <summary>账号独立环境（null 或 Enabled=false 表示不启用）</summary>
     public AccountEnvSettings? AccountEnv { get; set; }
+
+    /// <summary>高 DPI 清晰显示：给目标进程加 HIGHDPIAWARE 兼容层</summary>
+    public bool HighDpiCompat { get; set; }
+
+    /// <summary>记录启动时间：启动时把精确时间写进日志</summary>
+    public bool RecordLaunchTime { get; set; }
 }
 
 /// <summary>
@@ -98,7 +104,7 @@ public static class Launcher
         {
             try
             {
-                acct = AccountEnvironment.Prepare(acctCfg, slot > 0 ? slot : 1, groupId);
+                acct = AccountEnvironment.Prepare(acctCfg, slot > 0 ? slot : 1, groupId, workDir: workDir);
             }
             catch (Exception ex)
             {
@@ -212,6 +218,12 @@ public static class Launcher
         };
         psi.ArgumentList.Add("--pidfile"); psi.ArgumentList.Add(pidFile);
         psi.ArgumentList.Add("--exe");  psi.ArgumentList.Add(opt.ExePath);
+        // 工作目录与 64 位路径保持一致：目标进程的相对路径（如 Documents\clientconfig）按它解析
+        string cwd = opt.WorkingDirectory ?? Path.GetDirectoryName(opt.ExePath) ?? "";
+        if (cwd.Length > 0)
+        {
+            psi.ArgumentList.Add("--cwd"); psi.ArgumentList.Add(cwd);
+        }
         if (!string.IsNullOrWhiteSpace(opt.Arguments))
         {
             psi.ArgumentList.Add("--args"); psi.ArgumentList.Add(opt.Arguments);
@@ -245,7 +257,7 @@ public static class Launcher
         foreach (var kv in envMap)
         {
             bool passThrough = kv.Key.StartsWith("V5", StringComparison.OrdinalIgnoreCase)
-                            || kv.Key is "TEMP" or "TMP" or "APPDATA" or "LOCALAPPDATA" or "USERPROFILE";
+                            || kv.Key is "TEMP" or "TMP" or "APPDATA" or "LOCALAPPDATA" or "USERPROFILE" or "__COMPAT_LAYER";
             if (passThrough) psi.Environment[kv.Key] = kv.Value;
         }
         psi.ArgumentList.Add("--dll"); psi.ArgumentList.Add(payload);
@@ -340,6 +352,15 @@ public static class Launcher
         catch
         {
             // 目录建不出来就退回共享 TEMP，加强模式的文件锁部分仍然有效
+        }
+
+        /* 高 DPI 清晰显示：__COMPAT_LAYER 环境变量加 HIGHDPIAWARE（Windows 兼容层，不写注册表） */
+        if (opt.HighDpiCompat)
+        {
+            map.TryGetValue("__COMPAT_LAYER", out string? layer);
+            layer = (layer ?? "").Trim();
+            if (layer.IndexOf("HIGHDPIAWARE", StringComparison.OrdinalIgnoreCase) < 0)
+                map["__COMPAT_LAYER"] = layer.Length == 0 ? "HIGHDPIAWARE" : layer + " HIGHDPIAWARE";
         }
 
         /* 账号独立环境：APPDATA/LOCALAPPDATA/TEMP/USERPROFILE + 注入模块的目录重定向配置。

@@ -31,6 +31,9 @@ public sealed class WindowInfo
     public bool Layered { get; init; }
     /// <summary>LWA_ALPHA 生效时的 0-255 alpha；非分层窗口为 -1</summary>
     public int Alpha { get; init; }
+    /// <summary>窗口当前小/大图标句柄（WM_GETICON）</summary>
+    public IntPtr IconSmall { get; init; }
+    public IntPtr IconBig { get; init; }
 }
 
 /// <summary>
@@ -164,6 +167,26 @@ public static class WindowManager
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
+
+    private const uint WM_GETICON = 0x007F;
+    private const uint WM_SETICON = 0x0080;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam,
+                                                     uint flags, uint timeout, out IntPtr result);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconExW(string file, int index, out IntPtr large, out IntPtr small, uint count);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadIconW(IntPtr hInstance, IntPtr lpIconName);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
     // ==================== 显示器 ====================
 
@@ -310,7 +333,9 @@ public static class WindowManager
             Minimized = IsIconic(hwnd),
             Maximized = IsZoomed(hwnd),
             Layered = layered,
-            Alpha = alpha
+            Alpha = alpha,
+            IconSmall = GetWindowIcon(hwnd, big: false),
+            IconBig = GetWindowIcon(hwnd, big: true)
         };
     }
 
@@ -336,6 +361,9 @@ public static class WindowManager
     }
 
     public static string GetTitle(IntPtr hwnd) => hwnd == IntPtr.Zero ? "" : TitleOf(hwnd);
+
+    public static bool IsMinimized(IntPtr hwnd) => hwnd != IntPtr.Zero && IsIconic(hwnd);
+    public static bool IsMaximized(IntPtr hwnd) => hwnd != IntPtr.Zero && IsZoomed(hwnd);
 
     // ==================== 窗口操作 ====================
 
@@ -445,4 +473,71 @@ public static class WindowManager
         }
         catch { return 0; }
     }
+
+    // ==================== 窗口图标 / 全局热键 ====================
+
+    private static readonly Dictionary<string, (IntPtr Big, IntPtr Small)> IconCache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object IconGate = new();
+
+    /// <summary>
+    /// 通过 WM_SETICON 替换顶层窗口的小/大图标（伪装模式）。
+    /// iconPath 为空用系统自带的文件夹图标；也可以指定 .ico / .exe / .dll 文件。
+    /// </summary>
+    public static bool SetWindowIcon(IntPtr hwnd, string? iconPath, out string error)
+    {
+        error = "";
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) { error = "窗口已失效"; return false; }
+
+        string trimmed = (iconPath ?? "").Trim();
+        string key = trimmed.Length == 0 ? "@shell32:3" : trimmed;
+        if (!IconCache.TryGetValue(key, out var icons))
+        {
+            lock (IconGate)
+            {
+                if (!IconCache.TryGetValue(key, out icons))
+                {
+                    IntPtr large = IntPtr.Zero, small = IntPtr.Zero;
+                    if (trimmed.Length == 0)
+                    {
+                        string shell = Path.Combine(Environment.SystemDirectory, "shell32.dll");
+                        if (ExtractIconExW(shell, 3, out large, out small, 1) == 0 ||
+                            (large == IntPtr.Zero && small == IntPtr.Zero))
+                        {
+                            large = LoadIconW(IntPtr.Zero, new IntPtr(32512));   // IDI_APPLICATION
+                            small = large;
+                        }
+                    }
+                    else
+                    {
+                        if (!File.Exists(trimmed)) { error = $"图标文件不存在：{trimmed}"; return false; }
+                        ExtractIconExW(trimmed, 0, out large, out small, 1);
+                        if (large == IntPtr.Zero) large = small;
+                        if (small == IntPtr.Zero) small = large;
+                        if (large == IntPtr.Zero) { error = "无法从文件读取图标"; return false; }
+                    }
+                    icons = (large, small);
+                    IconCache[key] = icons;
+                }
+            }
+        }
+        if (icons.Small == IntPtr.Zero || icons.Big == IntPtr.Zero) { error = "无法加载图标"; return false; }
+
+        SendMessageTimeoutW(hwnd, WM_SETICON, new IntPtr(0), icons.Small, SMTO_ABORTIFHUNG, 800, out _);
+        SendMessageTimeoutW(hwnd, WM_SETICON, new IntPtr(1), icons.Big, SMTO_ABORTIFHUNG, 800, out _);
+        return true;
+    }
+
+    /// <summary>读取窗口当前的小/大图标句柄（0 = 未单独设置）</summary>
+    public static IntPtr GetWindowIcon(IntPtr hwnd, bool big)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return IntPtr.Zero;
+        SendMessageTimeoutW(hwnd, WM_GETICON, new IntPtr(big ? 1 : 0), IntPtr.Zero, SMTO_ABORTIFHUNG, 300, out IntPtr r);
+        return r;
+    }
+
+    public static bool RegisterHotkey(IntPtr hwnd, int id, uint modifiers, uint vk) =>
+        RegisterHotKey(hwnd, id, modifiers, vk);
+
+    public static bool UnregisterHotkey(IntPtr hwnd, int id) => UnregisterHotKey(hwnd, id);
 }
