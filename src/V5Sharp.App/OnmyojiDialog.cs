@@ -351,9 +351,8 @@ public sealed class OnmyojiDialog : GlassForm
         if (found.Count == 0)
         {
             _animFeedback = null;
-            MessageBox.Show(this,
-                "没有在常见位置找到阴阳师游戏目录。\n请点「选择目录…」手动指定游戏安装目录（里面要有 Launch.exe 或 bin\\onmyoji.exe）。",
-                "阴阳师专区", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "阴阳师专区",
+                "没有在常见位置找到阴阳师游戏目录。\n请点「选择目录…」手动指定游戏安装目录（里面要有 Launch.exe 或 bin\\onmyoji.exe）。");
             return;
         }
 
@@ -549,7 +548,7 @@ public sealed class OnmyojiDialog : GlassForm
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "无法打开账号根目录：" + ex.Message, "阴阳师专区", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "阴阳师专区", "无法打开账号根目录：" + ex.Message);
         }
     }
 
@@ -557,15 +556,14 @@ public sealed class OnmyojiDialog : GlassForm
     {
         var sel = _slotList.Selected;
         if (sel is null) return;
-        var r = MessageBox.Show(this,
-            $"确定要删除账号 {sel.Slot:00} 的整个数据目录吗？\r\n{sel.Dir}\r\n\r\n该账号里的配置、缓存与登录数据都会被删除，无法恢复。",
-            "阴阳师专区", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-        if (r != DialogResult.Yes) return;
+        if (!NoticeDialog.Confirm(this, "阴阳师专区",
+                $"确定要删除账号 {sel.Slot:00} 的整个数据目录吗？\r\n{sel.Dir}\r\n\r\n该账号里的配置、缓存与登录数据都会被删除，无法恢复。",
+                confirmText: "删除", danger: true, defaultConfirm: false))
+            return;
 
         if (!AccountEnvironment.DeleteSlot(CurrentRoot(), sel.Slot, out string err))
         {
-            MessageBox.Show(this, "删除失败：" + err + "\r\n（如果该账号的实例还在运行，请先结束它）",
-                "阴阳师专区", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "阴阳师专区", "删除失败：" + err + "\r\n（如果该账号的实例还在运行，请先结束它）");
             return;
         }
         RefreshSlots();
@@ -578,9 +576,8 @@ public sealed class OnmyojiDialog : GlassForm
     {
         if (_game is null)
         {
-            MessageBox.Show(this,
-                "请先定位或选择阴阳师游戏目录（目录里要有 Launch.exe 或 bin\\onmyoji.exe）。",
-                "阴阳师专区", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "阴阳师专区",
+                "请先定位或选择阴阳师游戏目录（目录里要有 Launch.exe 或 bin\\onmyoji.exe）。");
             return;
         }
 

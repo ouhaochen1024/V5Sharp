@@ -565,14 +565,14 @@ public sealed class LayoutDialog : GlassForm
     {
         if (!int.TryParse(input.Text.Trim(), out value))
         {
-            MessageBox.Show(this, $"{name}需要填写 {min}–{max} 之间的整数。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", $"{name}需要填写 {min}–{max} 之间的整数。");
             input.Inner.Focus();
             input.Inner.SelectAll();
             return false;
         }
         if (value < min || value > max)
         {
-            MessageBox.Show(this, $"{name}需要在 {min}–{max} 之间。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", $"{name}需要在 {min}–{max} 之间。");
             input.Inner.Focus();
             input.Inner.SelectAll();
             return false;
@@ -618,7 +618,7 @@ public sealed class LayoutDialog : GlassForm
         {
             if (_presets.Count >= 20)
             {
-                MessageBox.Show(this, "最多保存 20 个方案，请先删除不用的方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                NoticeDialog.Info(this, "窗口布局", "最多保存 20 个方案，请先删除不用的方案。");
                 return;
             }
             _presets.Add(snap);
@@ -633,7 +633,7 @@ public sealed class LayoutDialog : GlassForm
         var p = _list.Selected;
         if (p is null)
         {
-            MessageBox.Show(this, "请先在列表里选中一个方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", "请先在列表里选中一个方案。");
             return;
         }
         _inCols.Text = p.Columns.ToString();
@@ -666,13 +666,13 @@ public sealed class LayoutDialog : GlassForm
         var sel = _list.Selected;
         if (sel is null)
         {
-            MessageBox.Show(this, "请先在列表里选中一个方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", "请先在列表里选中一个方案。");
             return;
         }
         string name = _inPresetName.Text.Trim();
         if (name.Length == 0)
         {
-            MessageBox.Show(this, "请先在方案名称输入框里填写新的名字。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", "请先在方案名称输入框里填写新的名字。");
             _inPresetName.Inner.Focus();
             return;
         }
@@ -680,7 +680,7 @@ public sealed class LayoutDialog : GlassForm
         int idx = _list.SelectedIndex;
         if (_presets.Where((p, i) => i != idx).Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
         {
-            MessageBox.Show(this, "已经有同名方案了，请换一个名字。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", "已经有同名方案了，请换一个名字。");
             return;
         }
         _presets[idx].Name = name;
@@ -694,12 +694,12 @@ public sealed class LayoutDialog : GlassForm
         var sel = _list.Selected;
         if (sel is null)
         {
-            MessageBox.Show(this, "请先在列表里选中一个方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", "请先在列表里选中一个方案。");
             return;
         }
         if (_presets.Count >= 20)
         {
-            MessageBox.Show(this, "最多保存 20 个方案，请先删除不用的方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", "最多保存 20 个方案，请先删除不用的方案。");
             return;
         }
         string baseName = sel.Name + " 副本";
@@ -722,7 +722,7 @@ public sealed class LayoutDialog : GlassForm
         if (idx < 0 || idx >= _presets.Count) return;
         if (_presets.Count <= 1)
         {
-            MessageBox.Show(this, "至少保留一个布局方案。", "窗口布局", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口布局", "至少保留一个布局方案。");
             return;
         }
         string name = _presets[idx].Name;

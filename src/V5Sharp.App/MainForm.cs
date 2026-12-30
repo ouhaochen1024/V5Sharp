@@ -1623,6 +1623,6 @@ public sealed class MainForm : GlassForm
 
     private void Warn(string text)
     {
-        MessageBox.Show(this, text, "V5多开器Pro", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        NoticeDialog.Info(this, "V5多开器Pro", text);
     }
 }

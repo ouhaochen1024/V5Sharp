@@ -38,7 +38,7 @@ internal static class Program
 
         try
         {
-            MessageBox.Show(ex.Message, "V5Sharp 出错了", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            NoticeDialog.Error(null, "V5Sharp 出错了", ex.Message);
         }
         catch { /* 忽略 */ }
     }

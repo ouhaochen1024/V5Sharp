@@ -264,7 +264,13 @@ public class GlassForm : Form
         }
 
         int textX = mark.Right + S(10);
-        int titleW = Math.Max(S(40), Width - textX - S(220));
+        // 标题宽度只让到右侧按钮/胶囊的实际左边界，不再按固定 220 预留：
+        // 窄对话框（如通知框）里固定预留会把标题截断。
+        int buttonsLeft = _btnClose.IsEmpty ? Width : _btnClose.Left;
+        if (!_btnPin.IsEmpty) buttonsLeft = Math.Min(buttonsLeft, _btnPin.Left);
+        if (!_btnMin.IsEmpty) buttonsLeft = Math.Min(buttonsLeft, _btnMin.Left);
+        if (!_btnAction.IsEmpty) buttonsLeft = Math.Min(buttonsLeft, _btnAction.Left);
+        int titleW = Math.Max(S(40), buttonsLeft - textX - S(12));
         bool hasSub = !string.IsNullOrEmpty(SubtitleText);
         // 只有一行标题时垂直居中，不然标题会贴着上沿、下面空一条
         int titleY = hasSub ? S(9) : (TitleBarHeight - S(22)) / 2;

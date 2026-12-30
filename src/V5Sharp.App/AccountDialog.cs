@@ -250,7 +250,7 @@ public sealed class AccountDialog : GlassForm
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "无法打开账号根目录：" + ex.Message, "账号独立环境", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "账号独立环境", "无法打开账号根目录：" + ex.Message);
         }
     }
 
@@ -258,15 +258,14 @@ public sealed class AccountDialog : GlassForm
     {
         var sel = _slotList.Selected;
         if (sel is null) return;
-        var r = MessageBox.Show(this,
-            $"确定要删除账号 {sel.Slot:00} 的整个数据目录吗？\r\n{sel.Dir}\r\n\r\n该账号里的配置、缓存与登录数据都会被删除，无法恢复。",
-            "账号独立环境", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-        if (r != DialogResult.Yes) return;
+        if (!NoticeDialog.Confirm(this, "账号独立环境",
+                $"确定要删除账号 {sel.Slot:00} 的整个数据目录吗？\r\n{sel.Dir}\r\n\r\n该账号里的配置、缓存与登录数据都会被删除，无法恢复。",
+                confirmText: "删除", danger: true, defaultConfirm: false))
+            return;
 
         if (!AccountEnvironment.DeleteSlot(CurrentRoot(), sel.Slot, out string err))
         {
-            MessageBox.Show(this, "删除失败：" + err + "\r\n（如果该账号的实例还在运行，请先结束它）",
-                "账号独立环境", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "账号独立环境", "删除失败：" + err + "\r\n（如果该账号的实例还在运行，请先结束它）");
             return;
         }
         RefreshSlots();
@@ -481,13 +480,13 @@ public sealed class AccountDialog : GlassForm
             string root = AccountEnvironment.ResolveRoot(s);
             if (File.Exists(root))
             {
-                MessageBox.Show(this, "账号根目录不能是一个文件，请重新选择。", "账号独立环境", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                NoticeDialog.Info(this, "账号独立环境", "账号根目录不能是一个文件，请重新选择。");
                 return;
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "账号根目录无效：" + ex.Message, "账号独立环境", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "账号独立环境", "账号根目录无效：" + ex.Message);
             return;
         }
 
@@ -502,7 +501,7 @@ public sealed class AccountDialog : GlassForm
             }
             if (!any)
             {
-                MessageBox.Show(this, "额外环境变量格式应为 KEY=值，多项用分号分隔。", "账号独立环境", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                NoticeDialog.Info(this, "账号独立环境", "额外环境变量格式应为 KEY=值，多项用分号分隔。");
                 return;
             }
         }

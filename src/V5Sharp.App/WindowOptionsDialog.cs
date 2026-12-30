@@ -319,7 +319,7 @@ public sealed class WindowOptionsDialog : GlassForm
     private void RestoreLoginAnimation()
     {
         var r = LoginAnimationPatcher.Restore(_workDir, _account);
-        MessageBox.Show(this, r.Message, "恢复登录动画设置", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        NoticeDialog.Info(this, "恢复登录动画设置", r.Message);
     }
 
     // ============================== 布局 ==============================
@@ -502,12 +502,12 @@ public sealed class WindowOptionsDialog : GlassForm
         }
         if (_tgDisguise.Checked && _iconPath.Length > 0 && !File.Exists(_iconPath))
         {
-            MessageBox.Show(this, "伪装图标文件不存在，请重新选择或恢复系统默认图标。", "窗口选项", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口选项", "伪装图标文件不存在，请重新选择或恢复系统默认图标。");
             return;
         }
         if (_hotkey.Length > 0 && HotkeyParser.Normalize(_hotkey).Length == 0)
         {
-            MessageBox.Show(this, "复位快捷键格式无效（需要 Ctrl / Alt / Win 之一 + 字母、数字或 F1–F12）。", "窗口选项", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            NoticeDialog.Info(this, "窗口选项", "复位快捷键格式无效（需要 Ctrl / Alt / Win 之一 + 字母、数字或 F1–F12）。");
             return;
         }
 
