@@ -496,7 +496,7 @@ public class GlassForm : Form
         if (e.Button == MouseButtons.Left)
         {
             if (_btnClose.Contains(e.Location)) { Close(); return; }
-            if (!_btnMin.IsEmpty && _btnMin.Contains(e.Location)) { WindowState = FormWindowState.Minimized; return; }
+            if (!_btnMin.IsEmpty && _btnMin.Contains(e.Location)) { OnMinimizeClicked(); return; }
             if (!_btnPin.IsEmpty && _btnPin.Contains(e.Location))
             {
                 Pinned = !Pinned;
@@ -512,6 +512,9 @@ public class GlassForm : Form
         }
         base.OnMouseUp(e);
     }
+
+    /// <summary>标题栏最小化按钮被点击。派生窗口可重写以改为最小化到托盘等自定义行为。</summary>
+    protected virtual void OnMinimizeClicked() => WindowState = FormWindowState.Minimized;
 
     protected override void OnDoubleClick(EventArgs e)
     {

@@ -2,6 +2,17 @@ using System.Text;
 
 namespace V5Sharp.Core;
 
+/// <summary>点击主窗口关闭按钮（×）时的行为。</summary>
+public enum CloseAction
+{
+    /// <summary>尚未记住选择：每次都询问是否最小化到托盘</summary>
+    Ask,
+    /// <summary>最小化到系统托盘，程序继续在后台运行</summary>
+    MinimizeToTray,
+    /// <summary>直接退出程序</summary>
+    Exit,
+}
+
 /// <summary>极简 ini 读写（对应原始 config.ini 的 [V5] 段，字段名保持兼容）</summary>
 public sealed class AppConfig
 {
@@ -31,6 +42,9 @@ public sealed class AppConfig
 
     /// <summary>窗口是否置顶</summary>
     public bool TopMost { get; set; }
+
+    /// <summary>点关闭按钮（×）时的行为：Ask=每次询问，MinimizeToTray=最小化到托盘，Exit=直接退出</summary>
+    public CloseAction CloseAction { get; set; } = CloseAction.Ask;
 
     public static string DefaultPath => Path.Combine(AppContext.BaseDirectory, "v5sharp.ini");
 
@@ -88,6 +102,10 @@ public sealed class AppConfig
                 case "alwaysontop":
                 case "pin":
                     cfg.TopMost = Flag(val); break;
+                case "closeaction":
+                case "closeto":
+                case "trayclose":
+                    cfg.CloseAction = ParseCloseAction(val); break;
             }
         }
         return cfg;
@@ -96,6 +114,14 @@ public sealed class AppConfig
     /// <summary>开关键取值：1/true/yes/on 都算开（大小写不敏感），其余算关</summary>
     private static bool Flag(string val) =>
         val.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
+
+    private static CloseAction ParseCloseAction(string val) =>
+        val.Trim().ToLowerInvariant() switch
+        {
+            "tray" or "minimize" or "mintotray" or "minimizetotray" or "1" => CloseAction.MinimizeToTray,
+            "exit" or "close" or "quit" or "2" => CloseAction.Exit,
+            _ => CloseAction.Ask,
+        };
 
     public void Save(string path)
     {
@@ -116,6 +142,12 @@ public sealed class AppConfig
             sb.AppendLine($"RegFilter={RegFilter}");
         sb.AppendLine($"PanelsOpen={(PanelsOpen ? 1 : 0)}");
         sb.AppendLine($"TopMost={(TopMost ? 1 : 0)}");
+        sb.AppendLine($"CloseAction={CloseAction switch
+        {
+            CloseAction.MinimizeToTray => "tray",
+            CloseAction.Exit => "exit",
+            _ => "ask",
+        }}");
         sb.AppendLine();
         sb.AppendLine("[V5]");
         sb.AppendLine("Title=V5多开器Pro");

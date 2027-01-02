@@ -89,6 +89,7 @@ GlobalHide=0
 RegFilter=
 PanelsOpen=0
 TopMost=0
+CloseAction=ask
 '@ | Set-Content -Path (Join-Path $stage 'v5sharp.ini') -Encoding utf8
 
 # 单文件发布仍可能留下 pdb / 多余的本地化目录，清掉

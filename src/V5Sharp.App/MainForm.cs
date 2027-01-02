@@ -93,6 +93,16 @@ public sealed class MainForm : GlassForm
     private readonly InstanceList _list = new();
     private readonly TextBox _log = new();
     private readonly System.Windows.Forms.Timer _timer = new();
+
+    /// <summary>系统托盘图标与右键菜单</summary>
+    private NotifyIcon? _tray;
+    private ContextMenuStrip? _trayMenu;
+    /// <summary>真正退出中：放行关闭流程，不再拦截成最小化到托盘</summary>
+    private bool _exiting;
+    /// <summary>关闭询问框已打开，避免重复弹出</summary>
+    private bool _closePromptOpen;
+    /// <summary>首次最小化到托盘时提示一次气泡</summary>
+    private bool _trayTipShown;
     /// <summary>日志正文的行缓存，用于裁剪最旧的内容</summary>
     private readonly Queue<string> _logLines = new();
     /// <summary>自上次整体重排后追加的行数</summary>
@@ -165,6 +175,8 @@ public sealed class MainForm : GlassForm
         // 接替事件（启动器退出、客户端接管）直接写进运行日志
         _manager.Notify += AppendLog;
 
+        InitTray();
+
         FormClosing += (_, _) =>
         {
             _timer.Stop();
@@ -173,8 +185,149 @@ public sealed class MainForm : GlassForm
             SaveConfig();
             SaveLayout();
             SaveAccount();
+            if (_tray is not null)
+            {
+                _tray.Visible = false;
+                _tray.Dispose();
+                _tray = null;
+            }
+            if (_trayMenu is not null)
+            {
+                _trayMenu.Dispose();
+                _trayMenu = null;
+            }
             _manager.Dispose();
         };
+    }
+
+    // ============================== 托盘 / 关闭行为 ==============================
+
+    private void InitTray()
+    {
+        _trayMenu = new ContextMenuStrip
+        {
+            Font = Theme.FontUI,
+            BackColor = Theme.CardFill,
+            ForeColor = Theme.TextPrimary,
+            ShowImageMargin = false,
+            Padding = new Padding(S(4), S(4), S(4), S(4)),
+        };
+
+        var show = new ToolStripMenuItem("显示主界面")
+        {
+            Padding = new Padding(S(10), S(5), S(10), S(5)),
+        };
+        show.Click += (_, _) => RestoreFromTray();
+
+        var exit = new ToolStripMenuItem("退出 V5多开器Pro")
+        {
+            Padding = new Padding(S(10), S(5), S(10), S(5)),
+        };
+        exit.Click += (_, _) => ExitApplication();
+
+        _trayMenu.Items.Add(show);
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add(exit);
+
+        _tray = new NotifyIcon
+        {
+            Icon = this.Icon,
+            Text = "V5多开器Pro（双击显示主界面）",
+            ContextMenuStrip = _trayMenu,
+            Visible = true,
+        };
+        _tray.DoubleClick += (_, _) => RestoreFromTray();
+    }
+
+    /// <summary>标题栏「－」按钮：默认就是最小化到系统托盘</summary>
+    protected override void OnMinimizeClicked() => MinimizeToTray();
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        // 用户点 × / Alt+F4：按 CloseAction 决定询问、最小化到托盘还是直接退出；
+        // 系统关机、应用退出等其它原因直接放行。
+        if (!_exiting && e.CloseReason == CloseReason.UserClosing)
+        {
+            if (_config.CloseAction == CloseAction.MinimizeToTray)
+            {
+                e.Cancel = true;
+                MinimizeToTray();
+                return;
+            }
+            if (_config.CloseAction == CloseAction.Ask)
+            {
+                var r = PromptCloseToTray(out bool remember);
+                if (r == DialogResult.Yes)
+                {
+                    if (remember)
+                    {
+                        _config.CloseAction = CloseAction.MinimizeToTray;
+                        SaveConfig();
+                    }
+                    e.Cancel = true;
+                    MinimizeToTray();
+                    return;
+                }
+                if (r != DialogResult.No)
+                {
+                    // 关闭询问框 / 按 Esc：保持主窗口不动，不退出
+                    e.Cancel = true;
+                    return;
+                }
+                if (remember) _config.CloseAction = CloseAction.Exit;
+            }
+            _exiting = true;   // 放行关闭，走正常清理
+        }
+        base.OnFormClosing(e);
+    }
+
+    private DialogResult PromptCloseToTray(out bool remember)
+    {
+        if (_closePromptOpen)
+        {
+            remember = false;
+            return DialogResult.Cancel;
+        }
+        _closePromptOpen = true;
+        try
+        {
+            return NoticeDialog.YesNoWithOption(this,
+                "关闭 V5多开器Pro",
+                "是否将 V5多开器Pro 最小化到系统托盘？\n\n最小化后程序会继续在后台运行，可从托盘图标重新打开；选择「否」将直接退出程序。",
+                "记住我的选择（下次不再询问）", true, out remember);
+        }
+        finally
+        {
+            _closePromptOpen = false;
+        }
+    }
+
+    private void MinimizeToTray()
+    {
+        if (IsDisposed || !Visible) return;
+        Hide();
+        if (_tray is not null && !_trayTipShown)
+        {
+            _tray.ShowBalloonTip(2200, "V5多开器Pro",
+                "已最小化到系统托盘，双击图标可重新打开。", ToolTipIcon.Info);
+            _trayTipShown = true;
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        if (IsDisposed) return;
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        BringToFront();
+    }
+
+    private void ExitApplication()
+    {
+        if (_exiting) return;
+        _exiting = true;
+        Close();
     }
 
     // ============================== 构建界面 ==============================
@@ -1109,10 +1262,18 @@ public sealed class MainForm : GlassForm
 
     protected override void WndProc(ref Message m)
     {
+        const int WM_SYSCOMMAND = 0x0112;
+        const int SC_MINIMIZE = 0xF020;
         if (m.Msg == 0x0312 && m.WParam.ToInt32() == ResetHotkeyId)
         {
             AppendLog($"复位快捷键 {_layout.ResetHotkey}：重新排列窗口");
             _ = ArrangeRunningAsync(waitMs: 0);
+            return;
+        }
+        // 任务栏 / Alt+Space 等系统最小化也统一收进托盘，避免留下一个最小化的任务栏按钮
+        if (!_exiting && m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt32() & 0xFFF0) == SC_MINIMIZE)
+        {
+            MinimizeToTray();
             return;
         }
         base.WndProc(ref m);
