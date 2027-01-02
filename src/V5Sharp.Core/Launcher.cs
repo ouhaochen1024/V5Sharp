@@ -88,7 +88,7 @@ public static class Launcher
         }
     }
 
-    public static Instance Launch(LaunchOptions opt, uint groupId, int slot = 0)
+    public static Instance Launch(LaunchOptions opt, uint groupId, int slot = 0, Action<string>? log = null)
     {
         if (string.IsNullOrWhiteSpace(opt.ExePath))
             throw new ArgumentException("未指定可执行文件");
@@ -188,6 +188,17 @@ public static class Launcher
             Job = job,
             JobAssigned = job is not null
         };
+
+        // 启动器型目标（Launch.exe → bin\onmyoji.exe）的子进程不会自动带上 hook：
+        // 先启动子进程注入监视，再恢复入口进程运行，尽早覆盖它拉起的客户端。
+        try
+        {
+            inst.ChildInjector = new ChildInjector(inst.Pid, job, PayloadDirectory, inst.StartTime, log);
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke("子进程注入监视启动失败：" + ex.Message);
+        }
 
         if (pi.hThread != IntPtr.Zero)
         {

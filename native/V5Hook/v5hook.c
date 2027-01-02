@@ -483,6 +483,7 @@ static int    g_acctSrcLen[V5_ACCT_MAX_MAP];
 static int    g_acctMapCount = 0;
 /* 直接读进全局数组，避免在栈上放大缓冲区触发 __chkstk */
 static WCHAR  g_acctExtraBuf[2048];
+static int    g_acctExtraCount = 0;
 
 /* 追加一条"源前缀 -> 槽位内相对路径"映射（源路径与目标都是显式给出、带长度） */
 static int V5AcctAddMapRaw(const WCHAR* src, int srcLen, const WCHAR* dst, int dstLen)
@@ -509,11 +510,12 @@ static int V5AcctAddMapRaw(const WCHAR* src, int srcLen, const WCHAR* dst, int d
 /* 额外映射：V5AcctExtra = "源绝对路径=>槽位内相对路径;..."
  * 用于游戏 Documents 下按账号隔离的配置文件（阴阳师 clientconfig、userdata 等）；
  * 这些映射先于标准用户目录入表，命中时优先按更具体的路径改写。 */
-static void V5AcctLoadExtra(void)
+static int V5AcctLoadExtra(void)
 {
     DWORD n = GetEnvironmentVariableW(L"V5AcctExtra", g_acctExtraBuf, 2048);
     WCHAR* p;
-    if (n == 0 || n >= 2048) return;
+    int before = g_acctMapCount;
+    if (n == 0 || n >= 2048) return 0;
 
     p = g_acctExtraBuf;
     while (*p && g_acctMapCount < V5_ACCT_MAX_MAP)
@@ -541,6 +543,7 @@ static void V5AcctLoadExtra(void)
         }
         if (*p == L';') p++;
     }
+    return g_acctMapCount - before;
 }
 
 static int V5AcctAddMap(const WCHAR* srcEnvName, const WCHAR* dstName)
@@ -587,6 +590,17 @@ static BOOL V5AcctRewrite(const V5_OA* oa, WCHAR* buf, SIZE_T cch, V5_OA* outOA,
         if (fullLen == 0 || fullLen >= MAX_PATH) return FALSE;
     }
     dosLen = (int)lstrlenW(dos);
+
+    /* 已经在账号根目录（槽位目录）里的路径不再改写：账号根默认就在
+     * %LOCALAPPDATA%\V5Sharp\accounts 下，而 LOCALAPPDATA 又指向槽位 Local，
+     * 不跳过会把槽位内的读写再拼一层 Local\... 导致写到错误目录。 */
+    {
+        int acctRootLen = (int)lstrlenW(g_acctRoot);
+        if (acctRootLen > 3 && dosLen >= acctRootLen &&
+            CompareStringOrdinal(dos, acctRootLen, g_acctRoot, acctRootLen, TRUE) == CSTR_EQUAL &&
+            (dosLen == acctRootLen || dos[acctRootLen] == L'\\' || dos[acctRootLen] == L'/'))
+            return FALSE;
+    }
 
     for (i = 0; i < g_acctMapCount; i++)
     {
@@ -1356,7 +1370,7 @@ static void V5Init(void)
                 g_acctRoot[--rootLen] = 0;
 
             /* 额外映射（游戏 Documents 配置）先入表：路径更具体，命中时优先于整个用户目录 */
-            V5AcctLoadExtra();
+            g_acctExtraCount = V5AcctLoadExtra();
 
             /* 更具体的前缀先入表：Roaming/Local/LocalLow/Documents 必须先于整个用户目录 */
             if (mask & 1)  V5AcctAddMap(L"V5AcctRealRoaming",  L"Roaming");
@@ -1371,6 +1385,8 @@ static void V5Init(void)
     }
 
     g_logOn = (g_logPath[0] != 0) ? 1 : 0;      /* 提前开日志，好记录 hook 安装结果 */
+    if (g_acct)
+        V5Log(L"[acct]", L"enabled", g_acctExtraCount > 0 ? L"extra" : L"base");
     V5InitHideList();
     V5InstallHooks();
 

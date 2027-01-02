@@ -400,6 +400,11 @@ CloseAction=ask               ; 点关闭按钮：ask=每次询问，tray=最小
   `account-NN\GameData`（`clientconfig / cloudconfig / videoconfig / featherconfig / logoconfig / userdata`），
   首次创建时从现有配置继承（写 `.seeded` 标记）。`V5AcctExtra` 环境变量把「源绝对路径=>槽位内路径」列表
   交给注入模块，以额外前缀映射的方式先于用户目录前缀匹配；`res` / `movie` 等大资源目录不映射、继续共用。
+  已经在账号槽位目录里的路径不会再次改写，账号根放在 `%LOCALAPPDATA%` 下也不会递归嵌套。
+- **启动器型目标自动注入子进程**：像阴阳师这样由 32 位 `Launch.exe` 拉起 64 位 `bin\onmyoji.exe` 的程序，
+  入口进程退出后客户端本身不会继承 hook。宿主会持续监视实例的 Job / 进程树，发现子进程就按位数注入
+  `V5Hook32.dll` / `V5Hook64.dll`，让文件层重定向、命名对象隔离作用到真正的客户端进程；
+  `DeviceCheck.exe`、`UniCrashReporter.exe` 等启动器辅助程序不注入，避免影响其自身环境检查。
 - **账号目录管理**：对话框底部列出根目录下已有的 `account-*` 目录（路径、是否继承过、时间），
   可刷新、打开根目录、清除选中账号（删除整个账号目录，下次启动重新创建）。
 - 账号环境准备失败（目录建不出来等）会让该实例启动失败并写进日志，不会悄悄回退到公共目录；
@@ -679,6 +684,19 @@ tests/WindowTarget/ 带主窗口的 WinForms 目标：--title / --width / --heig
                     --envprobe 报告.json [--envprobe-write] [--probe-docs]（记录进程看到的用户目录，
                     并往已知文件夹写探针文件，验证账号独立环境）/
                     --touch 相对路径（可重复；写入 PID 探针，验证游戏数据目录重定向）
+tests/ChildProbe/    模拟启动器拉起的 64 位客户端：延迟后检查 V5Hook 是否已加载，并分别用相对路径、
+                    KnownFolder API、环境变量写 Documents / Roaming / Local 探针文件，输出 JSON 报告
+tests/AccountIsolationTest/ 账号隔离集成测试（34 项断言）：32/64 位 cmd.exe 充当启动器拉起 ChildProbe，
+                    覆盖子进程注入、单/双槽位隔离、KnownFolder 重定向、LOCALAPPDATA 递归防护、
+                    不启用账号环境对照组、DeviceCheck.exe 等辅助进程跳过注入
+```
+
+账号隔离集成测试运行方式（需要先编译原生 payload 与整个解决方案）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build\build-native.ps1
+dotnet build V5Sharp.sln -c Release
+tests\AccountIsolationTest\bin\Release\net8.0-windows\AccountIsolationTest.exe
 ```
 
 用 CLI 跑一遍就能覆盖主要链路：

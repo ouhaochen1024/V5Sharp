@@ -29,6 +29,9 @@ public sealed class Instance : IDisposable
     /// <summary>账号独立环境目录（未启用时为 null）</summary>
     public string? AccountDir { get; init; }
 
+    /// <summary>子进程注入监视器（入口进程拉起客户端等后代时，自动注入对应位数的 V5Hook）</summary>
+    public ChildInjector? ChildInjector { get; internal set; }
+
     public IntPtr ProcessHandle { get; internal set; } = IntPtr.Zero;
     public bool IsRunning { get; private set; } = true;
     public uint? ExitCode { get; private set; }
@@ -145,6 +148,9 @@ public sealed class Instance : IDisposable
     public void MarkExited()
     {
         IsRunning = false;
+        // 先停子进程注入监视：线程是后台的，取消后下一轮自行退出
+        ChildInjector?.Dispose();
+        ChildInjector = null;
         if (ProcessHandle != IntPtr.Zero)
         {
             Win32.CloseHandle(ProcessHandle);
@@ -215,7 +221,7 @@ public sealed class InstanceManager : IDisposable
         int slot;
         lock (_gate) slot = _nextOrdinal + 1;
 
-        Instance inst = Launcher.Launch(opt, group, slot);
+        Instance inst = Launcher.Launch(opt, group, slot, msg => Notify?.Invoke(msg));
         lock (_gate)
         {
             if (slot > _nextOrdinal) _nextOrdinal = slot;
